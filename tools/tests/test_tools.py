@@ -914,13 +914,14 @@ def test_agent_prompt_names_the_test_owner_and_the_task(room):
 @pytest.mark.parametrize(
     ("args", "expected"),
     [
-        (("check",), "gh api user --jq .login"),
+        (("check",), "gh api user --jq .login\n  gh api user --jq .id\n"),
         (("propose",), "### How can a machine check it?"),
         (("back",), "[codex-a] /back"),
         (("recommit", "3"), "idea #3 in the ideas repository was picked"),
         (("write", "the first clause"), '"### Test owner" and your name, codex-a'),
         (("ready", "4"), "[codex-a] /ready"),
         (("claim", "4"), "[codex-a] /claim\nThen stop."),
+        (("take", "4"), "3. Claim it with one comment on the issue: [codex-a] /claim\n4. Run the command of step 2 again."),
         (("confirm", "9"), "[codex-a] /confirm COMMIT"),
         (("fix", "9", "the case smoke/version fails"), "  the case smoke/version fails\nFix it on the same branch"),
         (("contribute",), "python3 tools/ledger.py free --repo opal/widget\n   Claim one with a comment on it: [codex-a] /claim"),
@@ -950,6 +951,15 @@ def test_agent_contribute_is_one_run_of_join_txt(room):
         assert mark in join
 
 
+def test_agent_take_claims_and_builds_without_waiting(room):
+    room.clone("codex-a")
+    text = room.run("--print", "codex-a", "take", "12").stdout
+    assert "Task: take issue #12 of the system's repository: claim it, and build it at once, as 5.5 of join.txt says." in text
+    assert "python3 tools/ledger.py free --repo opal/widget\n   Go on only if it lists #12 as free to claim." in text
+    assert "make check ISSUE=12" in text and "gh pr create --repo opal/widget --base main --head ops-bot:issue-12" in text
+    assert "Do not wait for the operator between these steps." in text
+
+
 def test_agent_text_is_passed_on_as_written(room):
     odd = 'run `id`; echo $(whoami) "$HOME" \\n and \'quotes\''
     done = room.run("--print", "codex-a", "do", odd)
@@ -971,6 +981,8 @@ def test_agent_text_is_passed_on_as_written(room):
         (("codex-a", "write", "two", "words"), "write needs its text as one argument in quotes"),
         (("codex-a", "fix", "9"), "fix needs a number and its text in quotes"),
         (("codex-a", "build", "4"), "there is no clone at"),
+        (("codex-a", "take", "4"), "there is no clone at"),
+        (("codex-a", "take"), "take needs one number"),
         (("codex-a", "contribute"), "there is no clone at"),
         (("codex-a", "contribute", "4"), "contribute takes no argument"),
         (("codex-a", "dance"), "usage: sh tools/agent.sh"),
@@ -988,7 +1000,7 @@ def test_agent_needs_a_system_for_system_tasks(tmp_path, monkeypatch):
     room = Room(tmp_path, monkeypatch, repo="")
     assert room.run("--print", "codex-a", "back").returncode == 0
     assert "The system's repository" not in room.run("--print", "codex-a", "back").stdout
-    for args in (("write", "x"), ("ready", "1"), ("claim", "1"), ("build", "1"), ("confirm", "1"), ("fix", "1", "x"), ("try", "x")):
+    for args in (("write", "x"), ("ready", "1"), ("claim", "1"), ("build", "1"), ("take", "1"), ("confirm", "1"), ("fix", "1", "x"), ("try", "x")):
         done = room.run("--print", "codex-a", *args)
         assert done.returncode == 2 and "needs a system" in done.stderr, args
 

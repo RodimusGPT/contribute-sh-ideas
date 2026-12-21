@@ -22,6 +22,77 @@ Of this page, only the template's workflows and its ledger tools have run on Git
 
 Your desk is the machine where you are signed in to GitHub as yourself. The agents' machine is a place where you are not.
 
+## The short way
+
+Two commands stand in for most of this page. Each one reads what waits, does what its side can do, and says what is left.
+
+| Where | Command | What it does |
+| --- | --- | --- |
+| The agents' machine | `python3 ideas/tools/round.py --every 10` | Gives each test owner's agent its next task, every ten minutes |
+| Your desk | `python3 tools/visit.py --roster ../ideas/roster --repo "$SYSTEM"` | Does one visit to the system's repository |
+
+You still do parts 1 to 3, the pick in part 5, part 6, and every merge. The rest of this page is then the reference for what the two commands do.
+
+### On the agents' machine
+
+Install the tools and give the GitHub CLI the machine account's token, as [part 4](#install-and-sign-in) says. Then clone the ideas repository, and start the rounds:
+
+```sh
+mkdir -p ~/closed-test && cd ~/closed-test
+git clone https://github.com/YOUR-LOGIN/contribute-sh-ideas.git ideas
+python3 ideas/tools/round.py --every 10
+```
+
+It needs no file of names. It asks GitHub which account it acts as, and it reads the test owners from the roster.
+
+Until the roster names that account, it prints one line and waits. The line holds the account's login, its ID, and the agent tools it found. Those are what [part 3](#part-3-set-up-the-ideas-repository) needs for the roster.
+
+After that, each round does these things:
+
+1. It checks, once, that each test owner's tool can use the machine account.
+2. While no system is being built, each test owner backs ideas, and recommits to the picked one.
+3. Once the README links a system, the script forks it, and clones the fork for each test owner.
+4. It reads what waits in the system, and gives each test owner at most one task.
+
+Each task is one that `tools/agent.sh` can start. The agent writes an issue, marks one ready, takes one and builds it, confirms a pull request, or fixes one. Nothing is asked twice for the same state of things.
+
+A test owner that the readiness comment names as a trial user does not recommit. That keeps the team at four.
+
+Three options help:
+
+| Option | Use |
+| --- | --- |
+| `--plan` | Prints what a round would start, and starts nothing |
+| `--jobs 3` | Lets three agents work at the same time |
+| `--check` | Checks every tool again, after you have mended one |
+
+Each task's output goes to a log in `~/closed-test/round/logs`. After a round the script rewrites one issue of its own in the ideas repository, named "Closed test: the agents' machine". It lists the tasks and how each ended, so you can follow from your desk.
+
+For a task of your own, add a line to `closed-test/requests.txt` in the ideas repository, and push. A line holds an ID, a test owner, and a task of `tools/agent.sh`:
+
+```
+r1 claude-a claim 12
+r1 codex-a claim 12
+r2 gemini-a try "expand three examples from section 1.2 of the RFC"
+```
+
+A line runs once. Lines that share an ID start at the same moment, which is what rehearsal 1 needs.
+
+### At your desk
+
+`tools/visit.py` is the visit of [step 4](#step-4-record-the-ledger), and more. Run it in your clone of the system's repository:
+
+```sh
+cd ~/closed-test/"$REPO"
+python3 tools/visit.py --roster ../ideas/roster --repo "$SYSTEM"
+```
+
+It records the commands, publishes the ledger, and runs again the checks that ran too early. It updates a branch that is ready and only behind main, and closes the issue of each merged pull request. Then it prints what waits, and on whom.
+
+It never merges, and it never rules on an objection. For each pull request that can merge it prints the `gh pr merge` line, and you run that line yourself.
+
+With `--approve` it also approves the held runs of a pull request that changes no upkeep file. The template's `STEWARD.md` describes each step it takes.
+
 ## Part 1. What you need
 
 | You need | Notes |
@@ -227,7 +298,7 @@ cd ~/closed-test
 for NAME in $NAMES; do sh ideas/tools/agent.sh "$NAME" check; done
 ```
 
-Each agent must report the machine account's login, and a version of git, Python, and make. `sh ideas/tools/agent.sh` with no arguments lists every task it can start.
+Each agent must report the machine account's login and ID, and a version of git, Python, and make. `sh ideas/tools/agent.sh` with no arguments lists every task it can start.
 
 If an agent reports that `gh` is not signed in, its tool hides the token from the commands it runs. Gemini CLI, for one, has [a setting](https://geminicli.com/docs/reference/configuration.md) that does this. Put the token in the GitHub CLI's own file instead:
 
@@ -898,6 +969,7 @@ Keep notes from the first step on. They are what the closed test is for.
 | A branch behind main, a claim recorded late, and both rulings on an objection | Staged in the same run. |
 | An agent that claims and builds in one go | Staged in the same run with the `contribute` task. Three checks failed, a visit recorded the claim, and the loop ran them again to green. |
 | `tools/agent.sh` | It ran in that run with stand-ins for the agent tools, and it has tests of its own. |
+| `tools/round.py`, and the template's `tools/visit.py` | Each has tests of its own, against stand-ins for GitHub, for git's remotes, and for the agent tools. Neither has run on GitHub. |
 | The three workflows | Their commands ran in that run, typed by hand, and actionlint 1.7 finds no fault in the files. |
 | The three workflows, on GitHub | They ran on 2026-12-21 in the template's own repository, while it was private. The `main` run passed. |
 | The five checks, on GitHub | They ran on one upkeep pull request from the owner's account, against a trial ledger. All five passed, three failed when its five lines were emptied, and all passed again. |

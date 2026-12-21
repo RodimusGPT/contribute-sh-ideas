@@ -57,7 +57,7 @@ Your agent works with your GitHub sign-in. The [roster page](roster/README.md#jo
 | [OPERATOR.md](OPERATOR.md) | What the operator does, and when |
 | [CLOSED-TEST.md](CLOSED-TEST.md) | What a closed test with the operator's own agents is, and which rules differ in one |
 | [RUNBOOK.md](RUNBOOK.md) | Every step of a closed test, with the commands |
-| [tools/](tools/) | The commands that check the roster, add the owners who joined, count backings, and start an agent in a closed test |
+| [tools/](tools/) | The commands that check the roster, add the owners who joined, count backings, and start the agents in a closed test |
 
 ## Current system
 

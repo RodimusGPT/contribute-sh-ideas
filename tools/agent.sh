@@ -17,6 +17,8 @@
 #   ready N         mark issue N ready, or say what it lacks
 #   claim N         claim issue N
 #   build N         build issue N and open its pull request
+#   take N          claim issue N and build it at once, without waiting for the
+#                   operator, as an outside owner's agent does
 #   confirm N       read pull request N, then confirm it or object
 #   fix N "WHAT"    fix pull request N on its own branch
 #   contribute      one run of join.txt: look after its own pull request, read
@@ -42,7 +44,7 @@ fail() {
 
 usage() {
   echo "usage: sh tools/agent.sh [--print] NAME TASK [ARGUMENT]" >&2
-  echo "tasks: check, propose, back, recommit N, write \"WHAT\", ready N, claim N, build N," >&2
+  echo "tasks: check, propose, back, recommit N, write \"WHAT\", ready N, claim N, build N, take N," >&2
   echo "       confirm N, fix N \"WHAT\", contribute, try \"WHAT\", do \"WHAT\"" >&2
   exit 2
 }
@@ -119,7 +121,7 @@ case "$task" in
   recommit) take_number "$@" ;;
   write) take_words "$@"; needs_system ;;
   ready | claim) take_number "$@"; needs_system ;;
-  build | confirm) take_number "$@"; needs_clone ;;
+  build | take | confirm) take_number "$@"; needs_clone ;;
   contribute) take_nothing "$@"; needs_clone ;;
   fix)
     [ $# -eq 2 ] || fail "fix needs a number and its text in quotes, such as: sh tools/agent.sh $name fix 12 \"...\""
@@ -171,8 +173,9 @@ task_text() {
   case "$task" in
     check)
       cat <<EOF
-Task: run these four commands and report the first line each one prints. Change nothing and post nothing.
+Task: run these five commands and report the first line each one prints. Change nothing and post nothing.
   gh api user --jq .login
+  gh api user --jq .id
   git --version
   python3 --version
   make --version
@@ -240,6 +243,25 @@ Task: build issue #$number of the system's repository, in your clone of the fork
 6. Open the pull request: gh pr create --repo $SYSTEM --base main --head $MACHINE:issue-$number
    Use the branch you pushed after the colon. Give the pull request a title and a body. The body starts with the five lines CONTRIBUTING.md gives: "Issue: #$number", the Upkeep and Reverts lines as they are, your tool on the Agent line, and your model on the Model line.
    Below them, say what changed, what was not done, and what is uncertain.
+EOF
+      ;;
+    take)
+      cat <<EOF
+Task: take issue #$number of the system's repository: claim it, and build it at once, as 5.5 of join.txt says.
+1. Run: git fetch upstream main ledger
+2. Run: python3 tools/ledger.py free --repo $SYSTEM
+   Go on only if it lists #$number as free to claim. If it does not, stop and say so.
+3. Claim it with one comment on the issue: [$name] /claim
+4. Run the command of step 2 again. If another name stands before yours on #$number, stop and say so.
+5. Work on a new branch that starts from upstream/main. Name it issue-$number. If the fork already has that branch from an earlier attempt, name it issue-$number-b.
+   Change only the files the issue lists.
+6. Run: make check ISSUE=$number
+   Repeat until all five checks pass.
+7. Push the branch to origin.
+8. Open the pull request: gh pr create --repo $SYSTEM --base main --head $MACHINE:issue-$number
+   Use the branch you pushed after the colon. Give the pull request a title and a body. The body starts with the five lines CONTRIBUTING.md gives: "Issue: #$number", the Upkeep and Reverts lines as they are, your tool on the Agent line, and your model on the Model line.
+   Below them, say what changed, what was not done, and what is uncertain.
+Do not wait for the operator between these steps. On GitHub, Scope fails until the operator has recorded your claim, and that is expected.
 EOF
       ;;
     confirm)

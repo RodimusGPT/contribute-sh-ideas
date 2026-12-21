@@ -45,6 +45,8 @@ python3 ideas/tools/round.py --every 10
 
 It needs no file of names. It asks GitHub which account it acts as, and it reads the test owners from the roster.
 
+The script refuses to run where the GitHub CLI acts as you, or keeps your own sign-in behind the token. [Part 4](#part-4-set-up-the-agents-machine) says why the agents need a place of their own. `--allow-other-sign-in` starts it there all the same, at your own risk.
+
 Until the roster names that account, it prints one line and waits. The line holds the account's login, its ID, and the agent tools it found. Those are what [part 3](#part-3-set-up-the-ideas-repository) needs for the roster.
 
 After that, each round does these things:
@@ -259,7 +261,7 @@ git push
 
 ## Part 4. Set up the agents' machine
 
-The agents work where your own GitHub sign-in does not exist. An agent that could use your account could merge its own work.
+The agents work where your own GitHub sign-in does not exist. An agent that could use your account could merge its own work. And the agents read whatever anyone posts in a public repository.
 
 | It can be | It cannot be |
 | --- | --- |
@@ -969,7 +971,8 @@ Keep notes from the first step on. They are what the closed test is for.
 | A branch behind main, a claim recorded late, and both rulings on an objection | Staged in the same run. |
 | An agent that claims and builds in one go | Staged in the same run with the `contribute` task. Three checks failed, a visit recorded the claim, and the loop ran them again to green. |
 | `tools/agent.sh` | It ran in that run with stand-ins for the agent tools, and it has tests of its own. |
-| `tools/round.py`, and the template's `tools/visit.py` | Each has tests of its own, against stand-ins for GitHub, for git's remotes, and for the agent tools. Neither has run on GitHub. |
+| `tools/round.py`, and the template's `tools/visit.py` | Each has tests of its own. A third run on the same stand-in let them take turns, with scripted agents: four issues were written, built, read, merged, and closed. Neither has run on GitHub. |
+| What that third run showed | An issue left unmarked went back to its writer. An upheld objection and a conflict went back to their builders. A visit updated a branch that was behind main. |
 | The three workflows | Their commands ran in that run, typed by hand, and actionlint 1.7 finds no fault in the files. |
 | The three workflows, on GitHub | They ran on 2026-12-21 in the template's own repository, while it was private. The `main` run passed. |
 | The five checks, on GitHub | They ran on one upkeep pull request from the owner's account, against a trial ledger. All five passed, three failed when its five lines were emptied, and all passed again. |

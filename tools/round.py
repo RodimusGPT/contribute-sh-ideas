@@ -12,6 +12,10 @@ GitHub CLI signed in as the machine account. It needs no file of names. It
 asks GitHub which account it acts as, and reads everything else from this
 repository: the test owners from roster/, and the system from README.md.
 
+It does not run where the GitHub CLI acts as an owner. It does not run either
+where the CLI keeps another sign-in behind the token, unless you add
+--allow-other-sign-in: the agents start with their prompts off, and could use it.
+
 One round does this:
   1. Pulls this repository.
   2. Finds the test owners whose roster files name the account it acts as.
@@ -79,11 +83,14 @@ MOST_READINGS = 6  # how often one issue is read for a ready mark, over all its 
 MOST_REVISIONS = 4  # how often one issue goes back to its writer
 HEARTBEAT = 3600  # the report is rewritten when it changes, and at least this often, in seconds
 NO_ROSTER, NOT_READY = 3, 4  # exit codes: the roster does not name this account; the system is not set up yet
+TOKENS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")  # what the GitHub CLI reads before its own sign-in
+HELD = (signal.SIGINT, signal.SIGTERM)  # a stop that arrives while the script starts again waits for the new copy to take it
 
 FIX = {
     "checks-failed": "{why}. Read what each failed check says on the pull request's page, and fix what it names.",
     "sent-back": "{why}. Fix what the objection names.",
     "conflicts": "The branch conflicts with main. Merge upstream/main into it, settle each conflict, and keep to the files the issue lists.",
+    "draft": "The pull request is a draft, and a draft cannot merge. Mark it ready for review with gh pr ready, and change nothing else.",
 }
 CORRECT = (
     "Pull request #{number} in the system's repository is yours. The ledger does not accept it: {why}. "
@@ -183,6 +190,19 @@ def send(method: str, path: str, text: dict[str, str] | None = None, typed: dict
     for key, value in (typed or {}).items():
         args += ["-F", f"{key}={value}"]
     gh(*args)
+
+
+def other_sign_in(machine: str) -> str | None:
+    """Another account the GitHub CLI can act as from this login: the sign-in it keeps, behind the token in the environment."""
+    bare = {key: value for key, value in os.environ.items() if key not in TOKENS}
+    if len(bare) == len(os.environ):
+        return None  # no token hides a sign-in: the CLI already acts as the one it keeps
+    try:
+        done = subprocess.run(["gh", "api", "user", "--jq", ".login"], capture_output=True, text=True, check=False, env=bare, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    login = done.stdout.strip()
+    return login if done.returncode == 0 and login and low(login) != low(machine) else None
 
 
 def git(*args: str, cwd: pathlib.Path | None = None, ok: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess:
@@ -455,6 +475,7 @@ def read_ideas(ideas_repo: str, account: int, names: list[str]) -> list[dict]:
 
 def plan_choosing(ideas: list[dict], planner: Planner) -> None:
     """While no system is being built: the test owners back ideas, and recommit to the one that is picked."""
+    ideas = [idea for idea in ideas if not {"released", "stopped"} & set(idea["labels"])]  # those have had their system
     picked = [idea for idea in ideas if "picked" in idea["labels"]]
     if picked:
         idea = picked[0]
@@ -560,7 +581,7 @@ def plan_building(data: dict, planner: Planner, idea: int | None = None) -> None
     # 6. Keep a little work ahead, until the first release is out.
     ahead = [issue for issue in issues if issue["state"] in ("needs-ready", "ready-posted", "incomplete", "free", "claim-posted", "waits-for")]
     if not data.get("released") and len(ahead) < AHEAD and len(issues) < MOST_OPEN:
-        key = "write:" + digest([issue["number"] for issue in issues], [pull["number"] for pull in pulls], moved)
+        key = "write:" + digest([issue["number"] for issue in issues], moved)  # what is missing changes with the issues and with main
         able = planner.lightest([name for name in planner.names if planner.free(name)], "write")
         if able and book.may(key):
             source = f"The readiness comment on idea #{idea} of the ideas repository" if idea else "The readiness comment on the idea that the system's README.md links"
@@ -826,6 +847,7 @@ def one_round(args: argparse.Namespace, place: Place) -> int:
         # The pull brought a newer copy of this script: start again as that one, if it can be started.
         fault = fault_in(me)
         if fault is None:
+            signal.pthread_sigmask(signal.SIG_BLOCK, HELD)
             os.execve(sys.executable, [sys.executable, str(me), *sys.argv[1:]], os.environ | {"ROUND_RESTARTED": "1"})
         say(f"The newer copy of this script cannot be started ({fault}), so this round runs as the older one.")
 
@@ -835,13 +857,26 @@ def one_round(args: argparse.Namespace, place: Place) -> int:
     roster = read_roster(place.ideas / "roster")
     personal = any(account == a.get("id") and a.get("kind") == "personal" for entry in roster if not entry["test"] for a in entry["accounts"])
     if personal or low(machine) == low(ideas_repo.split("/")[0]):
-        raise Stopped(f"the GitHub CLI here acts as {machine}, an owner's own account. Agents never run where you are signed in as yourself.")
+        raise Stopped(
+            f"the GitHub CLI here acts as {machine}, an owner's own account. Agents never run where you are signed in as yourself. "
+            "Stop this, set GH_TOKEN to the machine account's token, and start it again. RUNBOOK.md, part 4, says how."
+        )
+    other = other_sign_in(machine)
+    if other and not args.allow_other_sign_in:
+        raise Stopped(
+            f"this login also holds a GitHub sign-in as {other}. The agents start with their permission prompts off, and they read "
+            "what anyone posts in a public repository, so they could come to act as that account. Run this under a user account, "
+            "a virtual machine, or a container that holds only the machine account's token. RUNBOOK.md, part 4, says why. "
+            "To go on here all the same, add --allow-other-sign-in."
+        )
     names = [entry["name"] for entry in roster if entry["test"] and any(account == a.get("id") for a in entry["accounts"])]
     here = [tool for tool in TOOLS if shutil.which(tool)]
 
     book = Book(place.own / "state.json")
     number = book.data["round"] + 1
     say(f"Round {number}, as {machine}, for {ideas_repo}.")
+    if other:
+        say(f"Warning: the agents can reach the GitHub sign-in of {other} on this login, because of --allow-other-sign-in.")
     if not names:
         say("The roster does not name this account yet. Send this line to the operator:")
         say()
@@ -974,6 +1009,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--jobs", type=int, default=1, metavar="N", help="how many agents work at the same time (default 1)")
     parser.add_argument("--timeout", type=float, default=45, metavar="MINUTES", help="stop a task that takes longer (default 45)")
     parser.add_argument("--no-report", action="store_true", help="do not write the report issue in the ideas repository")
+    parser.add_argument("--allow-other-sign-in", action="store_true", help="run although this login keeps another GitHub sign-in, at your own risk")
     args = parser.parse_args(argv[1:])
 
     def stop(signum: int, frame: object) -> None:
@@ -989,6 +1025,7 @@ def main(argv: list[str]) -> int:
         print(f"round.py: another round is running in {place.root}.", file=sys.stderr)
         return 2
     try:
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, HELD)  # held back while the script started again: a stop that came then counts now
         code = one_round(args, place)
     except Stopped as exc:
         print(f"round.py: {exc}", file=sys.stderr)
@@ -1018,6 +1055,8 @@ def main(argv: list[str]) -> int:
                 break
             print(f"round.py: this script cannot be started as it is now ({fault}). Pulling again.", file=sys.stderr)
             subprocess.run(["git", "pull", "--quiet", "--ff-only"], cwd=place.ideas, capture_output=True, check=False)
+        # Python cannot take a stop while it starts. Without this, Ctrl-C in that moment would end the script with an error.
+        signal.pthread_sigmask(signal.SIG_BLOCK, HELD)
     except KeyboardInterrupt:
         print("\nround.py: stopped.", file=sys.stderr)
         return 130

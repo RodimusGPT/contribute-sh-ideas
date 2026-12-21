@@ -161,6 +161,8 @@ def test_an_upheld_objection_and_a_conflict_go_to_the_builder(book):
     found = {turn.name: turn for turn in plan(book, data).turns}
     assert found["codex-a"].args == ("7", "an objection from claude-b was upheld: it hard-codes the answer. Fix what the objection names.")
     assert found["codex-b"].task == "fix" and "Merge upstream/main into it" in found["codex-b"].args[1]
+    draft = plan(book, waits(BUSY, [a_pull(9, "draft", "codex-a")])).turns
+    assert [(turn.name, turn.task, turn.args[0]) for turn in draft] == [("codex-a", "fix", "9")] and "gh pr ready" in draft[0].args[1]
 
 
 def test_a_pull_request_the_ledger_refuses_goes_to_whoever_committed_it(book):
@@ -279,6 +281,7 @@ def test_a_new_issue_is_asked_for_while_too_little_waits_to_be_built(book):
     assert "that the system's README.md links" in plan(book, empty, idea=None).turns[0].args[0]
     ran(book, first)
     assert plan(book, empty).turns == []  # the same state of things: the writer found nothing missing
+    assert plan(book, waits(pulls=[a_pull(7, "checks-running", "github")])).turns == []  # a pull request changes nothing that is missing
     one = waits([an_issue(5, "needs-ready", "confirmers")])
     assert titles(plan(book, one)) == [("claude-b", "ready 5"), ("codex-a", "write")]  # claude-a wrote the last one
     assert titles(plan(book, empty | {"merged": [5]})) == [("claude-b", "write")]  # main moved, and whoever wrote least writes
@@ -361,6 +364,17 @@ def test_test_owners_back_once_for_each_set_of_ideas(book):
     assert nothing.turns == [] and "no idea is open" in nothing.notes[0]
 
 
+def test_an_idea_whose_system_was_released_or_stopped_is_not_backed_again(book):
+    for label in ("released", "stopped"):
+        planner = rounds.Planner(NAMES, book)
+        rounds.plan_choosing([idea(labels=("idea", "ready", label))], planner)
+        assert planner.turns == [] and "no idea is open" in planner.notes[0]
+    planner = rounds.Planner(NAMES, book)
+    rounds.plan_choosing([idea(labels=("idea", "released")), idea(2)], planner)
+    assert titles(planner) == [(name, "back") for name in NAMES]  # the new idea is read, and the old one does not count
+    assert all(turn.key.endswith(":2") for turn in planner.turns)
+
+
 def test_backers_of_the_picked_idea_recommit_and_a_trial_user_does_not(book):
     backs = [said(f"[{name}] /back") for name in NAMES]
     ready = said("## Readiness\n\n**Trial users:**\n\n- the operator: a task\n- `gemini-a`: another\n", user={"login": "opal", "id": 91})
@@ -437,6 +451,8 @@ while rest:
     else:
         route = word
 me = world["me"]
+if world.get("kept") and not os.environ.get("GH_TOKEN"):
+    me = world["kept"]  # the sign-in that the CLI keeps on this login, behind the token
 if route == "user":
     print(me[jq[1:]] if jq else json.dumps(me))
     sys.exit(0)
@@ -514,7 +530,7 @@ class Machine:
             "GIT_COMMITTER_NAME": "opal", "GIT_COMMITTER_EMAIL": "opal@example.invalid",
         }.items():  # fmt: skip
             monkeypatch.setenv(key, value)
-        for name in ("CLOSED_TEST_NAMES", "ROUND_RESTARTED", "STUB_SLEEP"):
+        for name in ("CLOSED_TEST_NAMES", "ROUND_RESTARTED", "STUB_SLEEP", *rounds.TOKENS):
             monkeypatch.delenv(name, raising=False)
 
         desk = tmp_path / "desk" / "ideas"  # where the operator writes the ideas repository
@@ -635,6 +651,26 @@ def test_the_round_does_not_run_where_gh_acts_as_an_owner(machine):
     machine.world["signed_out"] = True
     machine.save()
     assert "the GitHub CLI is not signed in on this machine" in machine.round().stderr
+
+
+def test_the_round_does_not_run_where_the_cli_keeps_another_sign_in_unless_told_to(machine, monkeypatch):
+    machine.enrol()
+    machine.world["kept"] = {"login": "opal", "id": 91}  # what `gh auth login` left on this login, long ago
+    machine.save()
+    monkeypatch.setenv("GH_TOKEN", "the-machine-accounts-token")
+    done = machine.round()
+    assert done.returncode == 2 and machine.started() == [] and machine.load()["writes"] == []
+    assert "this login also holds a GitHub sign-in as opal." in done.stderr
+    assert "To go on here all the same, add --allow-other-sign-in." in done.stderr
+    done = machine.round("--allow-other-sign-in")
+    assert done.returncode == 0, done.stderr
+    assert "Warning: the agents can reach the GitHub sign-in of opal on this login" in done.stdout
+    assert len(machine.started()) == 10  # five checks and five backs
+    # With the token alone, or with the same account behind it, there is nothing to warn about.
+    machine.world["kept"] = dict(BOT)
+    machine.save()
+    done = machine.round()
+    assert done.returncode == 0 and "Warning" not in done.stdout
 
 
 def test_the_first_round_checks_each_tool_and_the_test_owners_back(machine):

@@ -877,6 +877,7 @@ class Room:
         monkeypatch.setenv("STUB_LOG", str(self.log))
         monkeypatch.setenv("STUB_LOGIN", "ops-bot")
         monkeypatch.delenv("CLOSED_TEST_NAMES", raising=False)
+        monkeypatch.delenv("CLOSED_TEST_SHARED_LOGIN", raising=False)
 
     def clone(self, name, repo="widget"):
         path = self.root / "work" / name / repo
@@ -1049,6 +1050,28 @@ def test_a_tool_that_wants_a_folder_it_knows_is_told_that_this_one_is_fine(room)
     room.log.write_text("")
     assert room.run("gemini-a", "back").returncode == 0
     assert "trust=true" in room.started().splitlines()
+
+
+def test_on_a_login_that_is_not_the_agents_alone_the_agent_is_told_and_reads_without_running(room, monkeypatch):
+    room.clone("claude-a")
+    plain = room.run("--print", "claude-a", "confirm", "7").stdout
+    assert "and run it and its cases. This fetches it: git fetch upstream pull/7/head" in plain
+    assert "This login is not the agents' alone" not in plain
+    monkeypatch.setenv("CLOSED_TEST_SHARED_LOGIN", "yes")
+    told = room.run("--print", "claude-a", "confirm", "7").stdout
+    assert "- This login is not the agents' alone. It also holds the operator's own files and sign-ins, and those are not yours to use." in told
+    assert "Change nothing outside your work folder and the temporary folder. Use no credential but the machine account's token." in told
+    assert "never run a change that you are reading for another test owner" in told
+    assert "read what the five checks said about that commit. Do not run it.\nThis fetches it for reading: git fetch upstream pull/7/head" in told
+    assert "run it and its cases" not in told
+    assert "[claude-a] /confirm COMMIT" in told                # the rest of the task is the same
+    # Every task carries the point, not only a reading.
+    assert "This login is not the agents' alone" in room.run("--print", "claude-a", "back").stdout
+
+
+def test_a_trial_user_builds_in_a_temporary_directory(room):
+    text = room.run("--print", "gemini-a", "try", "expand one template").stdout
+    assert "into a new, empty directory that mktemp -d gives you" in text and "expand one template" in text
 
 
 def test_agent_finds_its_own_checkout_whatever_cdpath_says(room, tmp_path, monkeypatch):

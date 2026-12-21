@@ -627,10 +627,11 @@ def read_requests(path: pathlib.Path, planner: Planner) -> list[list[Turn]]:
 class Runner:
     """Starts tools/agent.sh for one turn, keeps its output in a log, and stops it when it takes too long."""
 
-    def __init__(self, place: Place, number: int, minutes: float):
+    def __init__(self, place: Place, number: int, minutes: float, shared: bool = False):
         self.place = place
         self.number = number
         self.seconds = minutes * 60
+        self.shared = shared  # the login is not the agents' alone, and tools/agent.sh tells each agent so
         self.children: set[subprocess.Popen] = set()
         self.lock = threading.Lock()
         self.serial = 0
@@ -652,7 +653,7 @@ class Runner:
                 stdout=out,
                 stderr=subprocess.STDOUT,
                 stdin=subprocess.DEVNULL,
-                env=os.environ | {"CLOSED_TEST_NAMES": str(self.place.names)},
+                env=os.environ | {"CLOSED_TEST_NAMES": str(self.place.names)} | ({"CLOSED_TEST_SHARED_LOGIN": "yes"} if self.shared else {}),
                 start_new_session=True,
             )
             with self.lock:
@@ -900,6 +901,7 @@ def one_round(args: argparse.Namespace, place: Place) -> int:
     say(f"Round {number}, as {machine}, for {ideas_repo}.")
     if other:
         say(f"Warning: the agents can reach the GitHub sign-in of {other} on this login, because of --allow-other-sign-in.")
+        say("Each agent is told so: it is to keep to its work folder, and to read another test owner's change without running it.")
     if not names:
         say("The roster does not name this account yet. Send this line to the operator:")
         say()
@@ -928,7 +930,7 @@ def one_round(args: argparse.Namespace, place: Place) -> int:
         else:
             seated.append(name)
 
-    runner = Runner(place, number, args.timeout)
+    runner = Runner(place, number, args.timeout, shared=bool(other))
     lines: list[str] = []
 
     def done(turn: Turn, result: dict) -> None:

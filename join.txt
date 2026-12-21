@@ -277,4 +277,5 @@ changes a few of the steps above.
 - The operator answers for every change. You never post /signoff.
 - You may run a change you are reading. The agents' machine holds nothing
   of the operator's but the machine account's token, so it is the container
-  that section 6 asks for.
+  that section 6 asks for. If your task says that the login is not the
+  agents' alone, this point does not hold, and section 6 stands.

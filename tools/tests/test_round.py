@@ -535,7 +535,7 @@ class Machine:
             "GIT_COMMITTER_NAME": "opal", "GIT_COMMITTER_EMAIL": "opal@example.invalid",
         }.items():  # fmt: skip
             monkeypatch.setenv(key, value)
-        for name in ("CLOSED_TEST_NAMES", "ROUND_RESTARTED", "STUB_SLEEP", *rounds.HIDES):
+        for name in ("CLOSED_TEST_NAMES", "CLOSED_TEST_SHARED_LOGIN", "ROUND_RESTARTED", "STUB_SLEEP", *rounds.HIDES):
             monkeypatch.delenv(name, raising=False)
 
         desk = tmp_path / "desk" / "ideas"  # where the operator writes the ideas repository
@@ -722,6 +722,8 @@ def test_the_round_does_not_run_where_the_cli_keeps_another_sign_in_unless_told_
     done = machine.round("--allow-other-sign-in")
     assert done.returncode == 0, done.stderr
     assert "Warning: the agents can reach the GitHub sign-in of opal on this login" in done.stdout
+    assert "Each agent is told so: it is to keep to its work folder" in done.stdout
+    assert machine.log.read_text().count("- This login is not the agents' alone.") == 10  # every agent that starts is told
     assert len(machine.started()) == 10  # five checks and five backs
     # Settings kept in a directory of their own hide that sign-in as a token does, and the round sees through both.
     monkeypatch.delenv("GH_TOKEN")
@@ -730,11 +732,13 @@ def test_the_round_does_not_run_where_the_cli_keeps_another_sign_in_unless_told_
     assert done.returncode == 2 and "this login also holds a GitHub sign-in as opal." in done.stderr
     done = machine.round("--allow-other-sign-in")
     assert done.returncode == 0 and "Warning: the agents can reach the GitHub sign-in of opal on this login" in done.stdout
-    # With the token alone, or with the same account behind it, there is nothing to warn about.
+    # With the token alone, or with the same account behind it, there is nothing to warn about, and nothing to tell the agents.
     machine.world["kept"] = dict(BOT)
     machine.save()
-    done = machine.round()
+    machine.started()
+    done = machine.round("--check")
     assert done.returncode == 0 and "Warning" not in done.stdout
+    assert "tool=claude" in machine.log.read_text() and "This login is not the agents' alone" not in machine.log.read_text()
 
 
 def test_the_first_round_checks_each_tool_and_the_test_owners_back(machine):

@@ -47,6 +47,8 @@ It needs no file of names. It asks GitHub which account it acts as, and it reads
 
 The script refuses to run where the GitHub CLI acts as you, or keeps your own sign-in behind the token. [Part 4](#part-4-set-up-the-agents-machine) says why the agents need a place of their own. `--allow-other-sign-in` starts it there all the same, at your own risk.
 
+With that option each agent is told that the login is not the agents' alone. It is to change nothing outside its work folder, and to read another test owner's change without running it.
+
 Until the roster names that account, it prints one line and waits. The line holds the account's login, its ID, and the agent tools it found. Those are what [part 3](#part-3-set-up-the-ideas-repository) needs for the roster.
 
 After that, each round does these things:

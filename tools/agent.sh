@@ -35,6 +35,10 @@
 #
 # The names come from names.sh, beside the ideas checkout. Nothing starts unless
 # the GitHub CLI on this machine acts as the machine account that file names.
+#
+# If the login is not the agents' alone, set CLOSED_TEST_SHARED_LOGIN=yes. The
+# agent is then told so: it keeps to its work folder, and it reads another test
+# owner's change without running it. tools/round.py sets this by itself.
 set -eu
 
 fail() {
@@ -138,6 +142,7 @@ clone=''
 if [ -n "$REPO" ] && [ -d "$root/work/$name/$REPO/.git" ]; then
   clone=$root/work/$name/$REPO
 fi
+shared=${CLOSED_TEST_SHARED_LOGIN:-}
 
 # --- the prompt ------------------------------------------------------------------
 
@@ -161,6 +166,13 @@ EOF
   fi
   if [ -n "$clone" ]; then
     echo "- Your clone of the fork is $clone. Its remote \"origin\" is the fork, and \"upstream\" is the system's repository."
+  fi
+  if [ "$shared" = yes ]; then
+    cat <<EOF
+- This login is not the agents' alone. It also holds the operator's own files and sign-ins, and those are not yours to use.
+  Change nothing outside your work folder and the temporary folder. Use no credential but the machine account's token.
+  The last point of section 11 of join.txt does not hold here: never run a change that you are reading for another test owner.
+EOF
   fi
   cat <<EOF
 
@@ -265,9 +277,15 @@ Do not wait for the operator between these steps. On GitHub, Scope fails until t
 EOF
       ;;
     confirm)
+      if [ "$shared" = yes ]; then
+        how="Read the whole change at its latest commit, and read what the five checks said about that commit. Do not run it.
+This fetches it for reading: git fetch upstream pull/$number/head"
+      else
+        how="Read the whole change at its latest commit, and run it and its cases. This fetches it: git fetch upstream pull/$number/head"
+      fi
       cat <<EOF
 Task: read pull request #$number in the system's repository, as section 6 of join.txt describes.
-Read the whole change at its latest commit, and run it and its cases. This fetches it: git fetch upstream pull/$number/head
+$how
 If it does what its issue asks and nothing else, comment on the pull request: [$name] /confirm COMMIT
 If it does not, comment instead: [$name] /object REASON
 COMMIT is the commit you read, at least its first seven characters.
@@ -309,7 +327,7 @@ EOF
     try)
       cat <<EOF
 Task: you are a trial user of the system's release candidate.
-Clone the main branch of $SYSTEM into a new, empty directory outside your work folder, and build it as its README.md tells a user to.
+Clone the main branch of $SYSTEM into a new, empty directory that mktemp -d gives you, and build it as its README.md tells a user to.
 Then do this task of your own with it:
   $what
 Report whether you finished without help, and every place where you got stuck. Post nothing on GitHub.

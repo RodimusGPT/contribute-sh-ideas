@@ -451,14 +451,19 @@ while rest:
     else:
         route = word
 me = world["me"]
-if world.get("kept") and not os.environ.get("GH_TOKEN"):
-    me = world["kept"]  # the sign-in that the CLI keeps on this login, behind the token
+if world.get("kept") and not os.environ.get("GH_TOKEN") and not os.environ.get("GH_CONFIG_DIR"):
+    me = world["kept"]  # the sign-in that the CLI keeps on this login, behind the token or the settings kept elsewhere
 if route == "user":
     print(me[jq[1:]] if jq else json.dumps(me))
     sys.exit(0)
 if method == "GET":
     plain = re.sub(r"[?&](per_page|page)=\d+", "", route)
     if plain not in world["get"]:
+        # A repository that the test made on disk is public, and this account is a stranger to it, unless the test hid it.
+        m = re.fullmatch(r"repos/([^/]+)/([^/?]+)", plain)
+        if m and plain not in world.get("hidden", []) and (pathlib.Path(os.environ["FAKE_REMOTES"]) / m[1] / (m[2] + ".git")).exists():
+            print(json.dumps({"full_name": m[1] + "/" + m[2], "private": False, "permissions": {"pull": True, "push": False}}))
+            sys.exit(0)
         sys.stderr.write("gh: Not Found (HTTP 404)\n")
         sys.exit(1)
     print(json.dumps(world["get"][plain]))
@@ -530,7 +535,7 @@ class Machine:
             "GIT_COMMITTER_NAME": "opal", "GIT_COMMITTER_EMAIL": "opal@example.invalid",
         }.items():  # fmt: skip
             monkeypatch.setenv(key, value)
-        for name in ("CLOSED_TEST_NAMES", "ROUND_RESTARTED", "STUB_SLEEP", *rounds.TOKENS):
+        for name in ("CLOSED_TEST_NAMES", "ROUND_RESTARTED", "STUB_SLEEP", *rounds.HIDES):
             monkeypatch.delenv(name, raising=False)
 
         desk = tmp_path / "desk" / "ideas"  # where the operator writes the ideas repository
@@ -638,6 +643,58 @@ def test_before_the_roster_names_the_account_the_round_prints_one_line_for_the_o
     assert not (machine.root / "work").exists()
 
 
+def test_a_repository_the_machine_account_cannot_see_is_named_and_gets_no_turn(machine):
+    machine.world["hidden"] = ["repos/opal/contribute-sh-ideas"]  # still private: GitHub answers a stranger "not found"
+    machine.save()
+    done = machine.round()
+    assert done.returncode == 3 and "\n  machine account: ops-bot (id 900); agent tools here: claude, codex, gemini\n" in done.stdout
+    assert "Mend this as well, or nothing the operator does can reach this machine: GitHub shows ops-bot no repository opal/contribute-sh-ideas." in done.stdout
+    assert "its owner makes it public at the foot of its Settings page" in done.stdout
+    machine.enrol()
+    done = machine.round()
+    assert done.returncode == 2 and "round.py: GitHub shows ops-bot no repository opal/contribute-sh-ideas. It is private, or it has another name." in done.stderr
+    assert machine.started() == [] and machine.load()["writes"] == []
+    # Once it is public, the same command goes on.
+    machine.world["hidden"] = []
+    machine.save()
+    assert machine.round().returncode == 0 and len(machine.started()) == 10
+
+
+def test_the_machine_account_gets_no_turn_where_it_could_merge(machine):
+    machine.enrol()
+    machine.world["get"]["repos/opal/contribute-sh-ideas"] = {"private": False, "permissions": {"pull": True, "push": True}}
+    machine.save()
+    done = machine.round()
+    assert done.returncode == 2 and machine.started() == [] and machine.load()["writes"] == []
+    assert "round.py: ops-bot can write to opal/contribute-sh-ideas, so an agent could merge there. Remove ops-bot from that repository's collaborators." in done.stderr
+    machine.world["get"]["repos/opal/contribute-sh-ideas"] = {"private": True, "permissions": {"pull": True, "push": False}}
+    machine.save()
+    done = machine.round()
+    assert done.returncode == 2 and machine.started() == []
+    assert "opal/contribute-sh-ideas is private, and ops-bot can see it, so ops-bot is a collaborator there." in done.stderr
+
+
+def test_a_system_that_is_linked_and_not_public_yet_waits_for_the_operator(machine):
+    machine.enrol()
+    assert machine.round().returncode == 0
+    machine.started()
+    machine.system(waits([an_issue(5, "free", "anyone")], []))
+    machine.load()
+    machine.world["hidden"] = ["repos/opal/widget"]
+    machine.world["writes"] = []
+    machine.save()
+    done = machine.round()
+    assert done.returncode == 4, done.stderr + done.stdout
+    assert "round.py: GitHub shows ops-bot no repository opal/widget. It is private, or it has another name." in done.stderr
+    assert machine.started() == [] and machine.load()["writes"] == [] and not (machine.root / "work" / "claude-a" / "widget").exists()
+    machine.world["get"]["repos/opal/widget"] = {"private": False, "permissions": {"pull": True, "push": True}}
+    machine.world["hidden"] = []
+    machine.save()
+    done = machine.round()
+    assert done.returncode == 4 and "ops-bot can write to opal/widget, so an agent could merge there." in done.stderr
+    assert machine.load()["writes"] == []
+
+
 def test_the_round_does_not_run_where_gh_acts_as_an_owner(machine):
     machine.enrol()
     machine.world["me"] = {"login": "opal", "id": 91}
@@ -666,6 +723,13 @@ def test_the_round_does_not_run_where_the_cli_keeps_another_sign_in_unless_told_
     assert done.returncode == 0, done.stderr
     assert "Warning: the agents can reach the GitHub sign-in of opal on this login" in done.stdout
     assert len(machine.started()) == 10  # five checks and five backs
+    # Settings kept in a directory of their own hide that sign-in as a token does, and the round sees through both.
+    monkeypatch.delenv("GH_TOKEN")
+    monkeypatch.setenv("GH_CONFIG_DIR", str(machine.root / "gh"))
+    done = machine.round()
+    assert done.returncode == 2 and "this login also holds a GitHub sign-in as opal." in done.stderr
+    done = machine.round("--allow-other-sign-in")
+    assert done.returncode == 0 and "Warning: the agents can reach the GitHub sign-in of opal on this login" in done.stdout
     # With the token alone, or with the same account behind it, there is nothing to warn about.
     machine.world["kept"] = dict(BOT)
     machine.save()
@@ -718,9 +782,11 @@ def test_a_test_owner_sits_out_without_its_tool_or_when_its_tool_cannot_use_the_
     monkeypatch.setenv("STUB_ANSWER_codex", "gh: not signed in")
     done = machine.round("--no-report")
     assert done.returncode == 0, done.stderr
-    assert "gemini-a sat out: gemini is not installed on this machine." in done.stdout
+    assert "gemini-a sat out: gemini is not installed on this machine, or this login's PATH does not lead to it (a shell alias does not count)." in done.stdout
     assert "other-a sat out: tools/agent.sh has no tool for its name." in done.stdout
-    assert "codex-a's tool did not show the machine account's ID." in done.stdout and "RUNBOOK.md, part 4, has the fix" in done.stdout
+    assert "codex-a's tool did not show the machine account's ID." in done.stdout
+    assert "If it shows another account, or says that gh is not signed in, the tool hides the token from its commands." in done.stdout
+    assert "RUNBOOK.md, part 4, has the fix." in done.stdout
     assert [owner for _, owner, task in machine.started() if task.startswith("Task: read every open idea")] == ["claude-a", "claude-b"]
     assert machine.load()["writes"] == []  # --no-report
 
@@ -733,6 +799,21 @@ def test_a_test_owner_sits_out_without_its_tool_or_when_its_tool_cannot_use_the_
     assert [(owner, task[:14]) for tool, owner, task in machine.started() if tool == "codex"] == [
         ("codex-a", "Task: run thes"), ("codex-b", "Task: run thes"), ("codex-a", "Task: read eve"), ("codex-b", "Task: read eve"),
     ]  # fmt: skip
+
+
+def test_a_python_that_is_too_old_is_named_before_anything_starts(machine, monkeypatch, capsys):
+    monkeypatch.setattr(rounds, "OLDEST", (99, 0))
+    assert rounds.main(["round.py", "--plan"]) == 2
+    assert "round.py: this needs Python 99.0 or later, and this is Python 3." in capsys.readouterr().err
+    assert machine.started() == [] and not (machine.root / "round").exists()
+
+
+def test_a_program_that_the_path_does_not_lead_to_is_named(machine, monkeypatch, tmp_path):
+    machine.enrol()
+    monkeypatch.setenv("PATH", str(tmp_path / "nothing-here"))
+    done = subprocess.run([sys.executable, str(machine.ideas / "tools" / "round.py"), "--plan"], capture_output=True, text=True, check=False)
+    assert done.returncode == 2
+    assert "round.py: git is not installed on this machine, or this login's PATH does not lead to it" in done.stderr
 
 
 def test_the_first_round_of_a_system_forks_it_clones_it_and_gives_the_turns(machine):

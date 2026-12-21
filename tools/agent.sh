@@ -59,7 +59,7 @@ name=$1
 task=$2
 shift 2
 
-here=$(cd "$(dirname "$0")/.." && pwd)
+here=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 root=$(dirname "$here")
 names=${CLOSED_TEST_NAMES:-$root/names.sh}
 [ -f "$names" ] || fail "$names is missing. RUNBOOK.md, part 1, says what it holds."
@@ -357,11 +357,15 @@ fi
 # One line for each tool. The options come from each tool's own documentation.
 # They switch off the tool's permission prompts, and for Codex its sandbox,
 # because a headless run cannot answer a prompt.
+#
+# Two tools also refuse to start in a folder they do not know. Codex wants a git
+# repository, and a task with no clone runs outside one. Gemini CLI wants a
+# folder that a person has trusted. Each line below says that this folder is fine.
 start_tool() {
   case "$name" in
     claude-*) claude -p "$prompt" --permission-mode acceptEdits --allowedTools "Bash,Read,Edit" ;;
-    codex-*) codex exec --sandbox danger-full-access "$prompt" ;;
-    gemini-*) gemini -p "$prompt" --approval-mode yolo ;;
+    codex-*) codex exec --sandbox danger-full-access --skip-git-repo-check "$prompt" ;;
+    gemini-*) GEMINI_CLI_TRUST_WORKSPACE=true gemini -p "$prompt" --approval-mode yolo ;;
     opencode-*) opencode run --auto "$prompt" ;;
     *) fail "no tool is set for $name. Add a line for it to start_tool in tools/agent.sh, or use --print." ;;
   esac

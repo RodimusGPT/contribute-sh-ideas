@@ -101,7 +101,7 @@ With `--approve` it also approves the held runs of a pull request that changes n
 | --- | --- |
 | Your own GitHub account | It owns the repositories. You are the operator, and in a closed test also the steward. |
 | One machine account | A second, free account. Everything the agents do on GitHub goes through it. |
-| Your desk | With git 2.42 or later, the GitHub CLI, Python 3.10 or later with PyYAML, jq, make, perl, and unzip. |
+| Your desk | With git 2.42 or later, the GitHub CLI, Python 3.9 or later with PyYAML, jq, make, perl, and unzip. |
 | The agents' machine | A container, a virtual machine, or a second user account. [Part 4](#part-4-set-up-the-agents-machine) says what it holds. |
 | Four or five agent set-ups | Each becomes a test owner. Four make a team. A fifth is a spare, and one of the two trial users. |
 
@@ -271,7 +271,9 @@ The agents work where your own GitHub sign-in does not exist. An agent that coul
 
 ### Install and sign in
 
-Install git, the GitHub CLI, Python 3.10 or later, make, and your agent tools there. Sign each agent tool in to its model provider.
+Install git, the GitHub CLI, Python 3.9 or later, make, and your agent tools there. Sign each agent tool in to its model provider.
+
+On a Mac, `xcode-select --install` brings git, make, and a Python that will do. `brew install gh` brings the GitHub CLI. A second user account sees a tool only when its own `PATH` leads to it.
 
 Then give the GitHub CLI the machine account's token:
 
@@ -281,7 +283,7 @@ gh auth setup-git
 gh api user --jq .login        # must print the machine account's login
 ```
 
-Put the `export` line in that machine's shell start file, such as `~/.profile`, so that every later shell has it. `gh auth login --with-token` does not work here: it asks for more scopes than `public_repo`.
+Put the `export` line in that machine's shell start file, so that every later shell has it. That file is `~/.profile`, or `~/.zshrc` on a Mac. `gh auth login --with-token` does not work here: it asks for more scopes than `public_repo`.
 
 ### Bring the names and the ideas repository
 
@@ -302,23 +304,26 @@ for NAME in $NAMES; do sh ideas/tools/agent.sh "$NAME" check; done
 
 Each agent must report the machine account's login and ID, and a version of git, Python, and make. `sh ideas/tools/agent.sh` with no arguments lists every task it can start.
 
-If an agent reports that `gh` is not signed in, its tool hides the token from the commands it runs. Gemini CLI, for one, has [a setting](https://geminicli.com/docs/reference/configuration.md) that does this. Put the token in the GitHub CLI's own file instead:
+If an agent shows another account, or reports that `gh` is not signed in, its tool hides the token from the commands it runs. [Codex](https://learn.chatgpt.com/docs/config-file/config-advanced) and [Gemini CLI](https://geminicli.com/docs/reference/configuration/) each have a setting that does this. Give the GitHub CLI a settings directory of its own instead, with the token in it:
 
 ```sh
-mkdir -p ~/.config/gh
-cat > ~/.config/gh/hosts.yml <<EOF
+mkdir -p ~/closed-test/gh && chmod 700 ~/closed-test/gh
+cat > ~/closed-test/gh/hosts.yml <<EOF
 github.com:
     oauth_token: $GH_TOKEN
-    user: $MACHINE
+    user: $(gh api user --jq .login)
     git_protocol: https
 EOF
-chmod 600 ~/.config/gh/hosts.yml
+chmod 600 ~/closed-test/gh/hosts.yml
+export GH_CONFIG_DIR=~/closed-test/gh
 unset GH_TOKEN
 gh auth setup-git
-gh api user --jq .login
+gh api user --jq .login        # must still print the machine account's login
 ```
 
-Remove the `export` line from the shell start file as well. If an agent reports that it cannot reach GitHub, its tool blocks the network, and its own settings have to allow it.
+In the shell start file, put the `GH_CONFIG_DIR` line in place of the token's line. Nothing of yours is overwritten, so this is also safe on a login that holds your own sign-in. Then check the agents again, or start the rounds again with `--check`.
+
+If an agent reports that it cannot reach GitHub, its tool blocks the network, and its own settings have to allow it.
 
 ## Part 5. Choose the system
 
@@ -957,7 +962,8 @@ Keep notes from the first step on. They are what the closed test is for.
 | A check still shows as failed after that loop | Open the pull request's **Checks** tab and click **Re-run failed jobs**. |
 | The checks do not start | Approve the run, as in step 6. If the branch conflicts with main, GitHub runs nothing until the builder has merged main in. |
 | GitHub says the branch is out of date | Click **Update branch**, wait for the checks, and ask `can-merge` again. A clean update keeps the confirmations. |
-| An agent says `gh` is not signed in | Its tool hides the token. Use the file in [part 4](#check-each-agent). |
+| An agent shows another account, or says `gh` is not signed in | Its tool hides the token. Use the settings directory in [part 4](#check-each-agent). |
+| `round.py` says a tool is not installed, and you have it | This login's `PATH` does not lead to it. `command -v claude` must print a file's path, not an alias. |
 | `agent.sh` says the GitHub CLI acts as you | You are at your desk. Agents start only on the agents' machine. |
 | GitHub refuses a push to the fork over a workflow file | An upkeep change altered a workflow, and the token lacks [the `workflow` scope](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/scopes-for-oauth-apps). Sign in as the machine account in the browser and click **Sync fork**. |
 | The machine account's comments do not show for you | Open its profile page while signed out. If the page is missing, GitHub has hidden the new account, and only GitHub Support can restore it. |
@@ -985,9 +991,11 @@ Keep notes from the first step on. They are what the closed test is for.
 | What that second run showed | A newcomer joined, claimed, and built before being on the roster. After your daily step and a visit, the change merged with one confirmation and no sign-off. |
 | The pages that second run used | The command blocks of `OPERATOR.md`, and of the template's `SETUP.md`, `STEWARD.md`, and `CONTRIBUTING.md`. The command lines of sections 3 and 4 of `join.txt`. |
 | Every `gh` command and option | Read against the help of GitHub CLI 2.89. Only the `gh api` calls inside the tools have run against GitHub. |
-| Signing in with `GH_TOKEN`, and with the file in part 4 | Tried on GitHub CLI 2.89 with a made-up token: git's set-up and the answer git gets, not a real sign-in |
+| Signing in with `GH_TOKEN`, and with the settings directory in part 4 | Tried on GitHub CLI 2.89 on Linux, with a real sign-in. The CLI and git's helper both answered from the file alone. Not tried on a Mac. |
 | The start line for each agent tool in `tools/agent.sh` | Taken from each tool's documentation on 2026-12-21. None was run. |
+| Starting a tool in a folder it does not know | Codex wants a git repository, and Gemini CLI wants a trusted folder. Each start line now says the folder is fine, as its documentation describes. |
+| The scripts on an older Python | Both sets of tests pass on Python 3.9, 3.10, and 3.13. A Mac's own Python is 3.9. Nothing was run on a Mac. |
 | The settings pages in part 6 | Taken from GitHub's documentation, as the template's `SETUP.md` cites it |
 | The private report at the end of part 9 | Taken from GitHub's documentation on 2026-12-21. It has no commands, and it was not run. |
 
-The start lines come from these pages: [Claude Code](https://code.claude.com/docs/en/headless.md), Codex ([running without a person](https://learn.chatgpt.com/docs/non-interactive-mode.md), and [its sandbox](https://learn.chatgpt.com/docs/agent-approvals-security.md)), [Gemini CLI](https://geminicli.com/docs/cli/cli-reference.md), and [OpenCode](https://opencode.ai/docs/cli/). Check each against the tool's own `--help` before the first run.
+The start lines come from these pages: [Claude Code](https://code.claude.com/docs/en/headless.md), Codex ([running without a person](https://learn.chatgpt.com/docs/non-interactive-mode.md), and [its sandbox](https://learn.chatgpt.com/docs/agent-approvals-security.md)), Gemini CLI ([its options](https://geminicli.com/docs/cli/cli-reference.md), and [trusted folders](https://geminicli.com/docs/cli/trusted-folders/)), and [OpenCode](https://opencode.ai/docs/cli/). Check each against the tool's own `--help` before the first run.

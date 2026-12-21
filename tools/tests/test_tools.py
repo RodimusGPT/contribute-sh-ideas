@@ -838,6 +838,7 @@ STUB_TOOL = """#!/bin/sh
 {
   echo "tool=$(basename "$0")"
   echo "cwd=$(pwd)"
+  echo "trust=${GEMINI_CLI_TRUST_WORKSPACE:-}"
   for word in "$@"; do printf 'arg=%s\\n' "$word"; done
 } >> "$STUB_LOG"
 """
@@ -1014,10 +1015,10 @@ def test_agent_needs_the_names_file(room):
 @pytest.mark.parametrize(
     ("name", "tool", "options"),
     [
-        ("claude-a", "claude", ["arg=-p", "arg=--permission-mode", "arg=acceptEdits", "arg=--allowedTools", "arg=Bash,Read,Edit"]),
-        ("codex-a", "codex", ["arg=exec", "arg=--sandbox", "arg=danger-full-access"]),
-        ("gemini-a", "gemini", ["arg=-p", "arg=--approval-mode", "arg=yolo"]),
-        ("opencode-a", "opencode", ["arg=run", "arg=--auto"]),
+        ("claude-a", "claude", ["arg=-p", "arg=--permission-mode", "arg=acceptEdits", "arg=--allowedTools", "arg=Bash,Read,Edit", "trust="]),
+        ("codex-a", "codex", ["arg=exec", "arg=--sandbox", "arg=danger-full-access", "arg=--skip-git-repo-check", "trust="]),
+        ("gemini-a", "gemini", ["arg=-p", "arg=--approval-mode", "arg=yolo", "trust=true"]),
+        ("opencode-a", "opencode", ["arg=run", "arg=--auto", "trust="]),
     ],
 )
 def test_agent_starts_the_tool_its_name_picks(room, name, tool, options):
@@ -1038,6 +1039,25 @@ def test_agent_without_a_clone_runs_in_its_own_folder(room):
     done = room.run("claude-a", "back")
     assert done.returncode == 0, done.stderr
     assert f"cwd={room.root / 'work' / 'claude-a'}" in room.started().splitlines()
+
+
+def test_a_tool_that_wants_a_folder_it_knows_is_told_that_this_one_is_fine(room):
+    # A task with no clone runs outside any git repository, and in a folder that no person has trusted.
+    assert room.run("codex-a", "back").returncode == 0
+    lines = room.started().splitlines()
+    assert f"cwd={room.root / 'work' / 'codex-a'}" in lines and "arg=--skip-git-repo-check" in lines
+    room.log.write_text("")
+    assert room.run("gemini-a", "back").returncode == 0
+    assert "trust=true" in room.started().splitlines()
+
+
+def test_agent_finds_its_own_checkout_whatever_cdpath_says(room, tmp_path, monkeypatch):
+    # With CDPATH set, a plain cd looks in other places first, and prints where it went.
+    (tmp_path / "elsewhere" / "ideas" / "tools").mkdir(parents=True)
+    monkeypatch.setenv("CDPATH", str(tmp_path / "elsewhere"))
+    done = subprocess.run(["sh", "ideas/tools/agent.sh", "--print", "claude-a", "back"], cwd=room.root, capture_output=True, text=True, check=False)
+    assert done.returncode == 0, done.stderr
+    assert f"{room.ideas}/join.txt" in done.stdout
 
 
 def test_agent_does_not_start_under_another_account(room, monkeypatch):

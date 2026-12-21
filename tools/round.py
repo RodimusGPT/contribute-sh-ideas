@@ -15,6 +15,8 @@ repository: the test owners from roster/, and the system from README.md.
 It does not run where the GitHub CLI acts as an owner. It does not run either
 where the CLI keeps another sign-in behind the token, unless you add
 --allow-other-sign-in: the agents start with their prompts off, and could use it.
+And it gives no turn in a repository that the machine account cannot see, or
+can write to: the agents work in public repositories, as any stranger does.
 
 One round does this:
   1. Pulls this repository.
@@ -83,7 +85,9 @@ MOST_READINGS = 6  # how often one issue is read for a ready mark, over all its 
 MOST_REVISIONS = 4  # how often one issue goes back to its writer
 HEARTBEAT = 3600  # the report is rewritten when it changes, and at least this often, in seconds
 NO_ROSTER, NOT_READY = 3, 4  # exit codes: the roster does not name this account; the system is not set up yet
+OLDEST = (3, 9)  # the Python a Mac brings with its developer tools, and the oldest one the tests run on
 TOKENS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")  # what the GitHub CLI reads before its own sign-in
+HIDES = (*TOKENS, "GH_CONFIG_DIR")  # and what can stand in front of the sign-in this login keeps: a token, or settings kept elsewhere
 HELD = (signal.SIGINT, signal.SIGTERM)  # a stop that arrives while the script starts again waits for the new copy to take it
 
 FIX = {
@@ -193,10 +197,10 @@ def send(method: str, path: str, text: dict[str, str] | None = None, typed: dict
 
 
 def other_sign_in(machine: str) -> str | None:
-    """Another account the GitHub CLI can act as from this login: the sign-in it keeps, behind the token in the environment."""
-    bare = {key: value for key, value in os.environ.items() if key not in TOKENS}
+    """Another account the GitHub CLI can act as from this login: the sign-in it keeps, behind what the environment puts in front."""
+    bare = {key: value for key, value in os.environ.items() if key not in HIDES}
     if len(bare) == len(os.environ):
-        return None  # no token hides a sign-in: the CLI already acts as the one it keeps
+        return None  # nothing hides a sign-in: the CLI already acts as the one it keeps
     try:
         done = subprocess.run(["gh", "api", "user", "--jq", ".login"], capture_output=True, text=True, check=False, env=bare, timeout=60)
     except (OSError, subprocess.TimeoutExpired):
@@ -735,6 +739,24 @@ def exists(path: str) -> dict | None:
     return found if isinstance(found, dict) else None
 
 
+def standing(repo: str, machine: str) -> str | None:
+    """What is wrong with how the machine account stands to a repository, or None. It has to see it as any stranger does."""
+    seen = exists(f"repos/{repo}")
+    if seen is None:
+        return (
+            f"GitHub shows {machine} no repository {repo}. It is private, or it has another name. "
+            "The agents can work only in a public one: its owner makes it public at the foot of its Settings page."
+        )
+    if seen.get("private"):
+        return (
+            f"{repo} is private, and {machine} can see it, so {machine} is a collaborator there. The agents work as a stranger does: "
+            f"remove {machine} from that repository's collaborators, and make the repository public."
+        )
+    if (seen.get("permissions") or {}).get("push"):
+        return f"{machine} can write to {repo}, so an agent could merge there. Remove {machine} from that repository's collaborators."
+    return None
+
+
 def prepare(place: Place, machine: str, account: int, system: str, names: list[str], plan_only: bool) -> pathlib.Path:
     """Make what a round needs once: the machine account's fork, one clone for each test owner, and a clone to read from."""
     repo = system.split("/")[1]
@@ -832,7 +854,7 @@ def post_report(ideas_repo: str, machine: str, text: str) -> None:
 def one_round(args: argparse.Namespace, place: Place) -> int:
     for program in ("git", "gh", "sh", "make"):
         if shutil.which(program) is None:
-            raise Stopped(f"{program} is not installed on this machine")
+            raise Stopped(f"{program} is not installed on this machine, or this login's PATH does not lead to it")
     try:
         me = api("user")
     except GitHubError as exc:
@@ -871,6 +893,7 @@ def one_round(args: argparse.Namespace, place: Place) -> int:
         )
     names = [entry["name"] for entry in roster if entry["test"] and any(account == a.get("id") for a in entry["accounts"])]
     here = [tool for tool in TOOLS if shutil.which(tool)]
+    trouble = standing(ideas_repo, machine)
 
     book = Book(place.own / "state.json")
     number = book.data["round"] + 1
@@ -882,9 +905,17 @@ def one_round(args: argparse.Namespace, place: Place) -> int:
         say()
         say(f"  machine account: {machine} (id {account}); agent tools here: {', '.join(here) or 'none'}")
         say()
+        if trouble:
+            say(f"Mend this as well, or nothing the operator does can reach this machine: {trouble}")
+            say()
         return NO_ROSTER
+    if trouble:
+        raise Stopped(trouble)
 
     system = current_system((place.ideas / "README.md").read_text(encoding="utf-8"))
+    trouble = standing(system, machine) if system else None
+    if trouble:
+        raise Stopped(trouble, NOT_READY)
     write_names(place, machine, ideas_repo, system)
     sitting: dict[str, str] = {}
     seated: list[str] = []
@@ -893,7 +924,7 @@ def one_round(args: argparse.Namespace, place: Place) -> int:
         if tool not in TOOLS:
             sitting[name] = "tools/agent.sh has no tool for its name"
         elif tool not in here:
-            sitting[name] = f"{tool} is not installed on this machine"
+            sitting[name] = f"{tool} is not installed on this machine, or this login's PATH does not lead to it (a shell alias does not count)"
         else:
             seated.append(name)
 
@@ -993,7 +1024,8 @@ def check_tools(args: argparse.Namespace, book: Book, runner: Runner, seated: li
                 say(f"  {name}'s tool did not show the machine account's ID. The end of {result['log'].relative_to(runner.place.root)}:")
                 for line in last_lines(result["log"]):
                     say(f"    {line}")
-                say("  If it says that gh is not signed in, the tool hides the token from its commands: RUNBOOK.md, part 4, has the fix.")
+                say("  If it shows another account, or says that gh is not signed in, the tool hides the token from its commands.")
+                say("  RUNBOOK.md, part 4, has the fix. A tool that is not signed in to its own provider says so above.")
         book.data["checked"][low(name)] = known
         book.save()
         if not known["ok"]:
@@ -1002,6 +1034,9 @@ def check_tools(args: argparse.Namespace, book: Book, runner: Runner, seated: li
 
 
 def main(argv: list[str]) -> int:
+    if sys.version_info < OLDEST:
+        print(f"round.py: this needs Python {OLDEST[0]}.{OLDEST[1]} or later, and this is Python {sys.version.split()[0]}.", file=sys.stderr)
+        return 2
     parser = argparse.ArgumentParser(description="Give each test owner's agent its turn, in a closed test.")
     parser.add_argument("--every", type=float, metavar="MINUTES", help="run a round, wait this long, and run the next, until stopped")
     parser.add_argument("--plan", action="store_true", help="say what a round would start, and start nothing")

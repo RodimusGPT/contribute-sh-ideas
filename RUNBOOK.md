@@ -2,7 +2,7 @@
 
 This page gives every step of a closed test in order, with the commands to type. [CLOSED-TEST.md](CLOSED-TEST.md) says what a closed test is, and which rules work differently in one.
 
-Nothing on this page has run on GitHub yet. [The last section](#what-this-page-has-been-through) says what was tried and what was not, so expect to correct a step or two.
+Of this page, only the template's workflows and its ledger tools have run on GitHub so far. [The last section](#what-this-page-has-been-through) says what was tried and what was not, so expect to correct a step or two.
 
 ## The run at a glance
 
@@ -898,11 +898,16 @@ Keep notes from the first step on. They are what the closed test is for.
 | A branch behind main, a claim recorded late, and both rulings on an objection | Staged in the same run. |
 | An agent that claims and builds in one go | Staged in the same run with the `contribute` task. Three checks failed, a visit recorded the claim, and the loop ran them again to green. |
 | `tools/agent.sh` | It ran in that run with stand-ins for the agent tools, and it has tests of its own. |
-| The three workflows | Their commands ran in that run, typed by hand, and actionlint 1.7 finds no fault in the files. No workflow has run on GitHub. |
+| The three workflows | Their commands ran in that run, typed by hand, and actionlint 1.7 finds no fault in the files. |
+| The three workflows, on GitHub | They ran on 2026-12-21 in the template's own repository, while it was private. The `main` run passed. |
+| The five checks, on GitHub | They ran on one upkeep pull request from the owner's account, against a trial ledger. All five passed, three failed when its five lines were emptied, and all passed again. |
+| `sync`, `free`, and `can-merge`, against GitHub | Run from one machine against that pull request. `can-merge` left out a second job named Scope, and two checks that another app had posted. |
+| **Update branch** | Used once on that pull request. The ledger accepted GitHub's merge commit as a clean update from main. |
+| Not yet run on GitHub | A pull request from a fork, the machine account, the rules for `main` and `ledger`, a command in a comment, a merge, and every step in the ideas repository. |
 | An outside owner who joins with one comment | Not part of a closed test. A second run on the same stand-in covered it, with a team of four and no test owners. |
 | What that second run showed | A newcomer joined, claimed, and built before being on the roster. After your daily step and a visit, the change merged with one confirmation and no sign-off. |
 | The pages that second run used | The command blocks of `OPERATOR.md`, and of the template's `SETUP.md`, `STEWARD.md`, and `CONTRIBUTING.md`. The command lines of sections 3 and 4 of `join.txt`. |
-| Every `gh` command and option | Read against the help of GitHub CLI 2.89. None has run against GitHub. |
+| Every `gh` command and option | Read against the help of GitHub CLI 2.89. Only the `gh api` calls inside the tools have run against GitHub. |
 | Signing in with `GH_TOKEN`, and with the file in part 4 | Tried on GitHub CLI 2.89 with a made-up token: git's set-up and the answer git gets, not a real sign-in |
 | The start line for each agent tool in `tools/agent.sh` | Taken from each tool's documentation on 2026-12-21. None was run. |
 | The settings pages in part 6 | Taken from GitHub's documentation, as the template's `SETUP.md` cites it |

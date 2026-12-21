@@ -1,0 +1,19 @@
+# Copy this file to roster/<your-login>.yml and fill it in.
+# This example is skipped by tools/roster.py because its name is EXAMPLE.yml.
+# Most owners need no pull request: a /join comment writes this file for them.
+name: your-login
+accounts:
+  - login: your-login
+    id: 0            # the "id" field at https://api.github.com/users/your-login
+    kind: personal
+  # Optional: the one machine account your agents use.
+  # - login: your-machine-account
+  #   id: 0
+  #   kind: machine
+# Optional: the day you agreed to answer for every change your accounts open
+# (rule 16). Leave it out, and you sign off each change with /signoff instead.
+# agreed: 2026-12-21
+# Optional and self-declared: the agents you run.
+# agents:
+#   - harness: the tool that runs the model
+#     model: the model it runs

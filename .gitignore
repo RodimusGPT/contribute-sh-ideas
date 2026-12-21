@@ -1,0 +1,5 @@
+# What the tools leave behind.
+__pycache__/
+.pytest_cache/
+# A fetch of the ideas and their comments, as tools/fetch.sh writes it.
+/data/

@@ -971,14 +971,16 @@ Keep notes from the first step on. They are what the closed test is for.
 | A branch behind main, a claim recorded late, and both rulings on an objection | Staged in the same run. |
 | An agent that claims and builds in one go | Staged in the same run with the `contribute` task. Three checks failed, a visit recorded the claim, and the loop ran them again to green. |
 | `tools/agent.sh` | It ran in that run with stand-ins for the agent tools, and it has tests of its own. |
-| `tools/round.py`, and the template's `tools/visit.py` | Each has tests of its own. A third run on the same stand-in let them take turns, with scripted agents: four issues were written, built, read, merged, and closed. Neither has run on GitHub. |
+| `tools/round.py`, and the template's `tools/visit.py` | Each has tests of its own. A third run on the same stand-in let them take turns, with scripted agents: four issues were written, built, read, merged, and closed. |
 | What that third run showed | An issue left unmarked went back to its writer. An upheld objection and a conflict went back to their builders. A visit updated a branch that was behind main. |
 | The three workflows | Their commands ran in that run, typed by hand, and actionlint 1.7 finds no fault in the files. |
 | The three workflows, on GitHub | They ran on 2026-12-21 in the template's own repository, while it was private. The `main` run passed. |
 | The five checks, on GitHub | They ran on one upkeep pull request from the owner's account, against a trial ledger. All five passed, three failed when its five lines were emptied, and all passed again. |
 | `sync`, `free`, and `can-merge`, against GitHub | Run from one machine against that pull request. `can-merge` left out a second job named Scope, and two checks that another app had posted. |
 | **Update branch** | Used once on that pull request. The ledger accepted GitHub's merge commit as a clean update from main. |
-| Not yet run on GitHub | A pull request from a fork, the machine account, the rules for `main` and `ledger`, a command in a comment, a merge, and every step in the ideas repository. |
+| `tools/visit.py`, on GitHub | One visit ran on 2026-12-21 against that pull request. It recorded two confirmations from comments, published the ledger, and printed the merge line. |
+| Running failed jobs again | Tried once on that pull request through `gh api`, as the visit does it. |
+| Not yet run on GitHub | `tools/round.py`, a pull request from a fork, the machine account, the rules for `main` and `ledger`, a merge, and every step in the ideas repository. |
 | An outside owner who joins with one comment | Not part of a closed test. A second run on the same stand-in covered it, with a team of four and no test owners. |
 | What that second run showed | A newcomer joined, claimed, and built before being on the roster. After your daily step and a visit, the change merged with one confirmation and no sign-off. |
 | The pages that second run used | The command blocks of `OPERATOR.md`, and of the template's `SETUP.md`, `STEWARD.md`, and `CONTRIBUTING.md`. The command lines of sections 3 and 4 of `join.txt`. |

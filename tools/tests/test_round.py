@@ -632,7 +632,7 @@ class Machine:
             (stubs / tool).write_text(text)
             (stubs / tool).chmod(0o755)
         # The real agent tools may be installed where the tests run. Leave their folders off the path.
-        clean = [d for d in os.environ["PATH"].split(":") if d and not any((pathlib.Path(d) / tool).exists() for tool in rounds.TOOLS)]
+        clean = [d for d in os.environ["PATH"].split(":") if d and not any((pathlib.Path(d) / rounds.command_of(tool)).exists() for tool in rounds.TOOLS)]
         empty = tmp_path / "gitconfig"
         empty.write_text("")
         for key, value in {
@@ -945,6 +945,26 @@ def test_a_test_owner_sits_out_without_its_tool_or_when_its_tool_cannot_use_the_
     assert [(owner, task[:14]) for tool, owner, task in machine.started() if tool == "codex"] == [
         ("codex-a", "Task: run thes"), ("codex-b", "Task: run thes"), ("codex-a", "Task: read eve"), ("codex-b", "Task: read eve"),
     ]  # fmt: skip
+
+
+def test_antigravity_is_started_through_its_own_command(tmp_path, monkeypatch):
+    # Its command is `agy`, so the path is searched for that, and a test owner's name still starts with the tool.
+    machine = Machine(tmp_path, monkeypatch, tools=("claude", "agy"))
+    machine.enrol(["claude-a", "antigravity-a", "gemini-a"])
+    done = machine.round("--no-report")
+    assert done.returncode == 0, done.stderr + done.stdout
+    assert [(tool, owner, task[:14]) for tool, owner, task in machine.started()] == [
+        ("agy", "antigravity-a", "Task: run thes"), ("claude", "claude-a", "Task: run thes"),
+        ("agy", "antigravity-a", "Task: read eve"), ("claude", "claude-a", "Task: read eve"),
+    ]  # fmt: skip
+    assert "gemini-a sat out: gemini is not installed on this machine" in done.stdout
+
+    (tmp_path / "second").mkdir()
+    alone = Machine(tmp_path / "second", monkeypatch, tools=("claude",))
+    alone.enrol(["claude-a", "antigravity-a"])
+    done = alone.round("--no-report")
+    assert "antigravity-a sat out: agy is not installed on this machine, or this login's PATH does not lead to it (a shell alias does not count)." in done.stdout
+    assert rounds.owner_names(["claude", "antigravity"], set(), 5) == ["claude-a", "antigravity-a", "claude-b", "antigravity-b", "claude-c"]
 
 
 def test_a_python_that_is_too_old_is_named_before_anything_starts(machine, monkeypatch, capsys):
@@ -1406,6 +1426,17 @@ def test_a_tool_that_cannot_use_the_account_gets_no_test_owner(machine, monkeypa
     assert "codex-a's tool did not show the machine account's ID." in shown and "These tools can use ops-bot: claude, gemini." in shown
     assert sorted(roster_on_github(machine)) == ["claude-a", "claude-b", "claude-c", "gemini-a", "gemini-b", "opal"]
     assert "codex" not in {tool for tool, _, _ in machine.started()[3:]}  # after its one try, codex is not started again
+
+
+def test_the_set_up_finds_antigravity_by_its_command_and_names_test_owners_after_the_tool(tmp_path, monkeypatch):
+    machine = Machine(tmp_path, monkeypatch, tools=("claude", "agy"))
+    fresh(machine, private=False)
+    code, shown, left = machine.talk([(YES, "y"), (HERE, "y"), (PASTE, TOKEN), (WRITE, "y")])
+    assert code == 0 and left == [], shown
+    assert "These tools can use ops-bot: claude, antigravity." in shown
+    assert "  one file for each test owner: claude-a, antigravity-a, claude-b, antigravity-b, claude-c" in shown
+    assert sorted(roster_on_github(machine)) == ["antigravity-a", "antigravity-b", "claude-a", "claude-b", "claude-c", "opal"]
+    assert [(tool, owner) for tool, owner, _ in machine.started()[:2]] == [("claude", "claude-a"), ("agy", "antigravity-a")]
 
 
 def test_with_no_tool_that_works_no_roster_is_written(machine, monkeypatch):

@@ -863,14 +863,14 @@ class Room:
         for name in ("tools/agent.sh", "join.txt", "RULES.md"):
             (self.ideas / name).write_text((source / name).read_text())
         write_owner(self.ideas / "roster", "opal", 91, machine=("ops-bot", 900), operator=True)
-        for name in ("claude-a", "codex-a", "gemini-a", "opencode-a", "other-a"):
+        for name in ("claude-a", "codex-a", "gemini-a", "opencode-a", "antigravity-a", "other-a"):
             write_test_owner(self.ideas / "roster", name)
         (self.root / "names.sh").write_text(NAMES.format(repo=repo))
         self.log = tmp_path / "stub.log"
         self.log.write_text("")
         bin_dir = tmp_path / "stubs"
         bin_dir.mkdir()
-        for tool, text in (("gh", STUB_GH), ("claude", STUB_TOOL), ("codex", STUB_TOOL), ("gemini", STUB_TOOL), ("opencode", STUB_TOOL)):
+        for tool, text in (("gh", STUB_GH), *((tool, STUB_TOOL) for tool in ("claude", "codex", "gemini", "opencode", "agy"))):
             (bin_dir / tool).write_text(text)
             (bin_dir / tool).chmod(0o755)
         monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
@@ -1020,6 +1020,7 @@ def test_agent_needs_the_names_file(room):
         ("codex-a", "codex", ["arg=exec", "arg=--sandbox", "arg=danger-full-access", "arg=--skip-git-repo-check", "trust="]),
         ("gemini-a", "gemini", ["arg=-p", "arg=--approval-mode", "arg=yolo", "trust=true"]),
         ("opencode-a", "opencode", ["arg=run", "arg=--auto", "trust="]),
+        ("antigravity-a", "agy", ["arg=-p", "arg=--dangerously-skip-permissions", "trust="]),  # the command is not named after the tool
     ],
 )
 def test_agent_starts_the_tool_its_name_picks(room, name, tool, options):

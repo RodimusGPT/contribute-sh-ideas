@@ -87,7 +87,8 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import commands
 
-TOOLS = ("claude", "codex", "gemini", "opencode")  # a test owner's name starts with its tool, as in agent.sh
+TOOLS = ("claude", "codex", "gemini", "opencode", "antigravity")  # a test owner's name starts with its tool, as in agent.sh
+PROGRAMS = {"antigravity": "agy"}  # the command of a tool that is not named after it
 SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 REQUESTS = "closed-test/requests.txt"
 REPORT_TITLE = "Closed test: the agents' machine"
@@ -164,6 +165,11 @@ def low(name: object) -> str:
 
 def digest(*parts: object) -> str:
     return hashlib.sha256("\n".join(str(part) for part in parts).encode("utf-8")).hexdigest()[:12]
+
+
+def command_of(tool: str) -> str:
+    """The command that starts a tool. Most are named after their tool, and Antigravity's is `agy`."""
+    return PROGRAMS.get(tool, tool)
 
 
 def some(count: int, one: str, more: str | None = None) -> str:
@@ -1189,10 +1195,10 @@ def set_up(args: argparse.Namespace, place: Place, ideas_repo: str, mine: dict[s
         )
     new: list[str] = []
     if not names:
-        here = [tool for tool in TOOLS if shutil.which(tool)]
+        here = [tool for tool in TOOLS if shutil.which(command_of(tool))]
         if not here:
             raise Stopped(
-                f"this login's PATH leads to none of the agent tools: {', '.join(TOOLS)}. Install one, sign it in to its own provider, and start this again.",
+                f"this login's PATH leads to none of the agent tools: {', '.join(command_of(tool) for tool in TOOLS)}. Install one, sign it in to its own provider, and start this again.",
                 final=True,
             )
         taken = {low(path.stem) for path in (place.ideas / "roster").glob("*.yml")} | {low(owner["login"]), low(machine["login"])}
@@ -1302,7 +1308,7 @@ def one_round(args: argparse.Namespace, place: Place) -> int:
     book = Book(place.own / "state.json")
     agreed = args.allow_other_sign_in or (other is not None and low(book.data.get("shared")) == low(other))
     names = [entry["name"] for entry in roster if entry["test"] and any(account == a.get("id") for a in entry["accounts"])]
-    here = [tool for tool in TOOLS if shutil.which(tool)]
+    here = [tool for tool in TOOLS if shutil.which(command_of(tool))]
     trouble = standing(ideas_repo, machine)
     if other and asking and not os.environ.get(DECLINED) and (not agreed or not names or trouble):
         # The owner may be the one at this terminal, with the machine account's token in front of their own sign-in.
@@ -1351,7 +1357,7 @@ def one_round(args: argparse.Namespace, place: Place) -> int:
         if tool not in TOOLS:
             sitting[name] = "tools/agent.sh has no tool for its name"
         elif tool not in here:
-            sitting[name] = f"{tool} is not installed on this machine, or this login's PATH does not lead to it (a shell alias does not count)"
+            sitting[name] = f"{command_of(tool)} is not installed on this machine, or this login's PATH does not lead to it (a shell alias does not count)"
         else:
             seated.append(name)
 

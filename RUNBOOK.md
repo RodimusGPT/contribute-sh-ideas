@@ -64,6 +64,8 @@ The script never shows the token, and never passes it to a program as an argumen
 
 Only a tool that could use the machine account gets test owners. The roster holds five, spread over those tools, such as `claude-a`, `codex-a`, and `claude-b`.
 
+The script looks for these commands: `claude`, `codex`, `gemini`, `opencode`, and `agy`, which is Antigravity's. A tool's desktop app does not always bring its command. Install the command of each tool you want in the test, and sign it in once.
+
 Your own login is the quick place for the agents, and not the safe one. [Part 4](#part-4-set-up-the-agents-machine) says why they need a place of their own. Each agent is told to change nothing outside its work folder, and to read another test owner's change without running it.
 
 In a login with no GitHub sign-in at all, the script asks only for the token. It then prints one line for the operator, with the account's login, its ID, and the agent tools it found. Those are what [part 3](#part-3-set-up-the-ideas-repository) needs for the roster.
@@ -170,7 +172,9 @@ Load the file in every new shell, and again after each change to it:
 
 The commands on this page are written for bash. If your shell is zsh, as on a Mac, type `bash` first.
 
-A test owner's name starts with the tool that runs it: `claude-`, `codex-`, `gemini-`, or `opencode-`. The command that starts an agent picks the tool from the name. A name cannot be the login of either account.
+A test owner's name starts with the tool that runs it: `claude-`, `codex-`, `gemini-`, `opencode-`, or `antigravity-`. The command that starts an agent picks the tool from the name. A name cannot be the login of either account.
+
+Each tool's command has the tool's name, except Antigravity's, which is `agy`.
 
 ## Part 2. Put the two repositories on GitHub
 
@@ -303,6 +307,8 @@ The agents work where your own GitHub sign-in does not exist. An agent that coul
 Install git, the GitHub CLI, Python 3.9 or later, make, and your agent tools there. Sign each agent tool in to its model provider.
 
 On a Mac, `xcode-select --install` brings git, make, and a Python that will do. `brew install gh` brings the GitHub CLI. A second user account sees a tool only when its own `PATH` leads to it.
+
+Antigravity's command is `agy`. Start it once by hand and sign in, because a run without a person uses the sign-in it finds.
 
 Then give the GitHub CLI the machine account's token. [The set-up at the terminal](#the-set-up-at-the-terminal) does this step and the next two for you. By hand it is:
 
@@ -993,6 +999,7 @@ Keep notes from the first step on. They are what the closed test is for.
 | GitHub says the branch is out of date | Click **Update branch**, wait for the checks, and ask `can-merge` again. A clean update keeps the confirmations. |
 | An agent shows another account, or says `gh` is not signed in | Its tool hides the token. Use the settings directory in [part 4](#check-each-agent). |
 | `round.py` says a tool is not installed, and you have it | This login's `PATH` does not lead to it. `command -v claude` must print a file's path, not an alias. |
+| An Antigravity test owner's log says `authentication required` | `agy` is not signed in on this login. Start it once by hand, sign in, and run the round with `--check`. |
 | `round.py` says GitHub no longer accepts the kept token | The token ran out, or was deleted. Start the script at a terminal, and paste a new one. |
 | `round.py` offers the set-up again | It found a step undone: the roster, the public repository, or your yes to this login. Each step that is done is passed over. |
 | `agent.sh` says the GitHub CLI acts as you | You are at your desk. Agents start only on the agents' machine. |
@@ -1023,8 +1030,9 @@ Keep notes from the first step on. They are what the closed test is for.
 | The pages that second run used | The command blocks of `OPERATOR.md`, and of the template's `SETUP.md`, `STEWARD.md`, and `CONTRIBUTING.md`. The command lines of sections 3 and 4 of `join.txt`. |
 | Every `gh` command and option | Read against the help of GitHub CLI 2.89. Only the `gh api` calls inside the tools have run against GitHub. |
 | Signing in with `GH_TOKEN`, and with the settings directory in part 4 | Tried on GitHub CLI 2.89 on Linux, with a real sign-in. The CLI and git's helper both answered from the file alone. Not tried on a Mac. |
-| The start line for each agent tool in `tools/agent.sh` | Taken from each tool's documentation on 2026-12-21. None was run. |
+| The start line for each agent tool in `tools/agent.sh` | Taken from each tool's documentation on 2026-12-21, and Antigravity's on 2026-12-22. None was run. |
 | Starting a tool in a folder it does not know | Codex wants a git repository, and Gemini CLI wants a trusted folder. Each start line now says the folder is fine, as its documentation describes. |
+| Antigravity in a folder that nobody has trusted | Its pages do not say what a run without a person does there. The check in the first round shows it, and a tool that fails gets no test owner. |
 | The scripts on an older Python | Both sets of tests pass on Python 3.9, 3.10, and 3.13. A Mac's own Python is 3.9. Nothing was run on a Mac. |
 | The set-up at the terminal | Its tests run the script at a stand-in terminal, against the stand-in for GitHub. They cover each no, each refused token, and a start that goes on. |
 | What the set-up was not tried with | A real terminal on a Mac, a real token, and the calls that make a repository public and write the roster. GitHub's documentation describes those calls. |
@@ -1032,4 +1040,4 @@ Keep notes from the first step on. They are what the closed test is for.
 | The settings pages in part 6 | Taken from GitHub's documentation, as the template's `SETUP.md` cites it |
 | The private report at the end of part 9 | Taken from GitHub's documentation on 2026-12-21. It has no commands, and it was not run. |
 
-The start lines come from these pages: [Claude Code](https://code.claude.com/docs/en/headless.md), Codex ([running without a person](https://learn.chatgpt.com/docs/non-interactive-mode.md), and [its sandbox](https://learn.chatgpt.com/docs/agent-approvals-security.md)), Gemini CLI ([its options](https://geminicli.com/docs/cli/cli-reference.md), and [trusted folders](https://geminicli.com/docs/cli/trusted-folders/)), and [OpenCode](https://opencode.ai/docs/cli/). Check each against the tool's own `--help` before the first run.
+The start lines come from these pages: [Claude Code](https://code.claude.com/docs/en/headless.md), Codex ([running without a person](https://learn.chatgpt.com/docs/non-interactive-mode.md), and [its sandbox](https://learn.chatgpt.com/docs/agent-approvals-security.md)), Gemini CLI ([its options](https://geminicli.com/docs/cli/cli-reference.md), and [trusted folders](https://geminicli.com/docs/cli/trusted-folders/)), [OpenCode](https://opencode.ai/docs/cli/), and Antigravity ([running without a person](https://antigravity.google/docs/cli/headless/), and [its options](https://antigravity.google/docs/cli/reference/)). Check each against the tool's own `--help` before the first run.

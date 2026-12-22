@@ -98,12 +98,13 @@ Each task is one that `tools/agent.sh` can start. The agent writes an issue, mar
 
 A test owner that the readiness comment names as a trial user does not recommit. That keeps the team at four.
 
-Three options help:
+Four options help:
 
 | Option | Use |
 | --- | --- |
 | `--plan` | Prints what a round would start, and starts nothing |
 | `--jobs 3` | Lets three agents work at the same time |
+| `--timeout 45` | Stops a task after 45 minutes. Without it, a task is stopped after 20. |
 | `--check` | Checks every tool again, after you have mended one |
 
 Each task's output goes to a log in `~/closed-test/round/logs`. The script keeps one issue of its own in the ideas repository, named "Closed test: the agents' machine". It says what a round runs, and then how each task ended, so you can follow from your desk.

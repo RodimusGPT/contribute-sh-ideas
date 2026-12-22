@@ -488,6 +488,10 @@ class Planner:
         self.turns.append(turn)
         return True
 
+    def ordered(self) -> list[Turn]:
+        """The turns in the order they start. A task that did not run to its end before may hang again, so it starts last."""
+        return sorted(self.turns, key=lambda turn: self.book.data["failed"].get(turn.key, 0))
+
     def lightest(self, names: list[str], task: str | None = None) -> list[str]:
         """The names with the fewest turns so far first, so that the work spreads."""
         return sorted(names, key=lambda name: self.book.count(name, task))
@@ -951,11 +955,12 @@ def waits_on(data: dict, who: str) -> list[str]:
 # --- the report ------------------------------------------------------------------------------
 
 
-def began_text(number: int, machine: str, when: str, turns: list[Turn], minutes: float) -> str:
+def began_text(number: int, machine: str, when: str, turns: list[Turn], minutes: float, jobs: int) -> str:
     """What runs now. Without it, a round that takes long looks like a script that was stopped."""
     out = [f"Round {number} began at {when}, as `{machine}`, and its tasks are running. This text is rewritten when they have all ended.", ""]
     out += ["**Tasks in this round**", "", *(f"- `{turn.name}`: {turn.title()}" for turn in turns), ""]
-    out += [f"A task is stopped after {minutes:g} minutes. If this text is much older than that, the script was stopped, or its machine sleeps.", ""]
+    pace = "They run one after another" if jobs <= 1 else f"Up to {jobs} run at a time"
+    out += [f"{pace}, and each is stopped after {minutes:g} minutes. If this text is older than that allows, the script was stopped, or its machine sleeps.", ""]
     out.append(CLOSING)
     return "\n".join(out) + "\n"
 
@@ -1713,7 +1718,7 @@ def one_round(args: argparse.Namespace, place: Place, later: list[Callable[[floa
         if not args.no_report:
             when = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
             try:
-                post_report(ideas_repo, machine, began_text(number, machine, when, turns, args.timeout))
+                post_report(ideas_repo, machine, began_text(number, machine, when, turns, args.timeout, jobs))
                 book.data.pop("report", None)  # whatever the round's end finds, it rewrites this text
                 book.save()
             except GitHubError as exc:
@@ -1747,11 +1752,11 @@ def one_round(args: argparse.Namespace, place: Place, later: list[Callable[[floa
 
     if planner.turns:
         say("Turns:" if not args.plan else "A round would start:")
-        for turn in planner.turns:
+        for turn in planner.ordered():
             say(f"  {turn.name}: {turn.title()} ({turn.why})")
         if not args.plan:
             say("As each one ends:")
-            run(planner.turns, args.jobs)
+            run(planner.ordered(), args.jobs)
     else:
         say("No test owner has a turn now.")
     for name, why in sitting.items():
@@ -1823,7 +1828,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--plan", action="store_true", help="say what a round would start, and start nothing")
     parser.add_argument("--check", action="store_true", help="check every test owner's tool again")
     parser.add_argument("--jobs", type=int, default=1, metavar="N", help="how many agents work at the same time (default 1)")
-    parser.add_argument("--timeout", type=float, default=45, metavar="MINUTES", help="stop a task that takes longer (default 45)")
+    parser.add_argument("--timeout", type=float, default=20, metavar="MINUTES", help="stop a task that takes longer (default 20)")
     parser.add_argument("--no-report", action="store_true", help="do not write the report issue in the ideas repository")
     parser.add_argument("--allow-other-sign-in", action="store_true", help="run although this login keeps another GitHub sign-in, at your own risk")
     args = parser.parse_args(argv[1:])

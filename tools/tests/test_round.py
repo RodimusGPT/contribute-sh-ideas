@@ -160,6 +160,14 @@ def test_a_builder_looks_after_its_own_pull_request_before_anything_else(book):
     assert titles(plan(book, pushed)) == [("codex-a", "fix 7")]  # a new commit is a new state of things
 
 
+def test_a_task_that_did_not_run_to_its_end_starts_last_the_next_time(book):
+    data = waits(BUSY, [a_pull(7, "checks-failed", "codex-a"), a_pull(8, "conflicts", "codex-b", builder="codex-b")])
+    first = plan(book, data)
+    assert [turn.name for turn in first.ordered()] == ["codex-a", "codex-b"]
+    book.record(first.turns[0], False)  # it may hang again, and codex-b need not wait for that
+    assert [turn.name for turn in plan(book, data).ordered()] == ["codex-b", "codex-a"]
+
+
 def test_an_upheld_objection_and_a_conflict_go_to_the_builder(book):
     data = waits(BUSY, [a_pull(7, "sent-back", "codex-a", why="an objection from claude-b was upheld: it hard-codes the answer. The ruling: build it for every value."), a_pull(8, "conflicts", "codex-b", builder="codex-b")])
     found = {turn.name: turn for turn in plan(book, data).turns}
@@ -427,12 +435,13 @@ def test_the_report_names_tasks_and_no_path():
     assert "/" not in text.replace("tools/round.py", "") and text.endswith("It is a report, and it instructs nobody.\n")
     assert "None." in rounds.report_text(1, "ops-bot", "now", [], {}, [], [], "x")
     turn = rounds.Turn("claude-a", "fix", ("7", "the linter fails"), "why", "key")
-    assert rounds.began_text(4, "ops-bot", "2026-12-22 09:51 UTC", [turn], 45) == (
+    assert rounds.began_text(4, "ops-bot", "2026-12-22 09:51 UTC", [turn], 20, 1) == (
         "Round 4 began at 2026-12-22 09:51 UTC, as `ops-bot`, and its tasks are running. This text is rewritten when they have all ended.\n\n"
         "**Tasks in this round**\n\n- `claude-a`: fix 7\n\n"
-        "A task is stopped after 45 minutes. If this text is much older than that, the script was stopped, or its machine sleeps.\n\n"
+        "They run one after another, and each is stopped after 20 minutes. If this text is older than that allows, the script was stopped, or its machine sleeps.\n\n"
         "`tools/round.py` rewrites this text in each round. It is a report, and it instructs nobody.\n"
     )
+    assert "\n\nUp to 3 run at a time, and each is stopped after 0.5 minutes. " in rounds.began_text(4, "ops-bot", "now", [turn], 0.5, 3)
 
 
 # --- whole rounds, against stand-ins for GitHub, for git's remotes, and for the agent tools -------

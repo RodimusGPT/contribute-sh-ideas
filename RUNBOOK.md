@@ -1046,8 +1046,11 @@ Keep notes from the first step on. They are what the closed test is for.
 | Checks in GitHub's queue | One change of that test waited 35 minutes for a machine. The numbers of those machines showed that work in the account's other repositories came first. |
 | A round's own update of a branch behind main | It ran once in that test, through GitHub's own update. That wrote the machine account's email address into a public commit. The script now merges with git, under the `noreply` address that GitHub gives the account. |
 | Rehearsals 2 and 3, on GitHub | The second came by itself in that test: after a push, two confirmed changes needed new confirmations. In the third, No regressions failed over the missing case, GitHub blocked the merge, and `can-merge` refused it. |
-| One half of rehearsal 4, on GitHub | A fetch of the ideas repository stopped halfway on purpose, and the board counted nothing. |
-| Not yet run on GitHub | Two claims at once, a skipped visit, an objection, a revert, a release, and that last way of updating a branch. |
+| Rehearsal 1, on GitHub | Two test owners claimed one issue six seconds apart. The ledger took the first claim and refused the second. |
+| Rehearsal 4, on GitHub | A fetch of the ideas repository stopped halfway on purpose, and the board counted nothing. A visit was left out, and the next `sync` recorded both waiting commands once, in order. |
+| What rehearsal 4 showed | `tools/visit.py` left the lines unpublished that a `sync` by hand had written before it. The template's copy now publishes them too. |
+| Objections, on GitHub | One agent stopped two changes that had passed all five checks. One also built another owner's claimed issue, and one let through a template that its clause refuses. |
+| Not yet run on GitHub | A ruling, a revert, a release, and that last way of updating a branch. |
 | An outside owner who joins with one comment | Not part of a closed test. A second run on the same stand-in covered it, with a team of four and no test owners. |
 | What that second run showed | A newcomer joined, claimed, and built before being on the roster. After your daily step and a visit, the change merged with one confirmation and no sign-off. |
 | The pages that second run used | The command blocks of `OPERATOR.md`, and of the template's `SETUP.md`, `STEWARD.md`, and `CONTRIBUTING.md`. The command lines of sections 3 and 4 of `join.txt`. |

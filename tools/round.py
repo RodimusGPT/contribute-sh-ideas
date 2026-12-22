@@ -40,7 +40,9 @@ One round does this:
   5. Reads what waits, and on whom. While no system is being built, the test
      owners back ideas and recommit. After that, tools/waits.py in the
      system's repository says what waits.
-  6. Gives each test owner at most one task, through tools/agent.sh.
+  6. Merges main into a pull request that can merge and is only behind main.
+     GitHub lets the machine account do that, because it owns the fork.
+  7. Gives each test owner at most one task, through tools/agent.sh.
 
 It never records the ledger, never rules, and never merges: those are the
 operator's. Nothing is asked twice for the same state of things, so a round
@@ -233,7 +235,7 @@ def pages(path: str, env: dict[str, str] | None = None) -> list:
 
 
 def send(method: str, path: str, text: dict[str, str] | None = None, typed: dict[str, str] | None = None, env: dict[str, str] | None = None) -> None:
-    """One write to GitHub. As the machine account this script makes two kinds: the account's fork, and its own report issue."""
+    """One write to GitHub. As the machine account this script makes three kinds: the account's fork, an update of a branch there, and its report issue."""
     args = ["api", "-X", method, path]
     for key, value in (text or {}).items():
         args += ["-f", f"{key}={value}"]
@@ -888,6 +890,31 @@ def read_waits(reading: pathlib.Path, system: str) -> dict:
     if not data.get("closed_test"):
         raise Stopped(f"the ledger of {system} does not say it is a closed test, so this script gives no turns in it")
     return data
+
+
+def bring_up_to_date(system: str, machine: str, data: dict, plan: bool = False) -> list[str]:
+    """Merge main into each pull request that lacks nothing but main's newest commits. Returns a line for each, for the report.
+
+    GitHub lets an account do this that can write to the branch. The machine account owns the fork, and the operator may be
+    refused there. It is GitHub's own merge, and one without a conflict keeps the confirmations.
+    """
+    lines = []
+    for pull in data["pulls"]:
+        if pull["state"] != "behind" or low(pull.get("account")) != low(machine):
+            continue
+        number = pull["number"]
+        if plan:
+            say(f"A round would merge main into the branch of #{number}, which is only behind it.")
+            continue
+        try:
+            send("PUT", f"repos/{system}/pulls/{number}/update-branch", {"expected_head_sha": pull["head"]})
+        except GitHubError as exc:
+            say(f"The branch of #{number} could not be brought up to date, and stays with the operator: {exc}")
+            continue
+        pull.update(state="checks-running", who="github", why="its branch was brought up to date with main, and its checks run again")
+        say(f"#{number}: its branch was brought up to date with main. Its checks run again, and its confirmations stand.")
+        lines.append(f"- #{number}: brought up to date with main, and its checks run again")
+    return lines
 
 
 def waits_on(data: dict, who: str) -> list[str]:
@@ -1665,6 +1692,7 @@ def one_round(args: argparse.Namespace, place: Place, later: list[Callable[[floa
         plan_choosing(read_ideas(ideas_repo, account, names), planner)
     else:
         data = read_waits(reading, system)
+        lines += bring_up_to_date(system, machine, data, args.plan)
         picked = [item["number"] for item in pages(f"repos/{ideas_repo}/issues?state=open&labels=picked") if "pull_request" not in item]
         plan_building(data, planner, picked[0] if len(picked) == 1 else None)
         operator = waits_on(data, "steward")

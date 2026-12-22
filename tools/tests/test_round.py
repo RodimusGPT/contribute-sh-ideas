@@ -598,6 +598,11 @@ elif m := re.fullmatch(r"repos/([^/]+/[^/]+)/issues/(\d+)", route):
     for item in world["get"][f"repos/{m[1]}/issues?state=open&creator={me['login']}"]:
         if item["number"] == int(m[2]):
             item["body"] = fields["body"]
+elif m := re.fullmatch(r"repos/([^/]+/[^/]+)/pulls/(\d+)/update-branch", route):
+    if world.get("no_updates"):
+        sys.stderr.write("gh: user doesn't have permission to update head repository (HTTP 403)\n")
+        sys.exit(1)
+    print(json.dumps({"message": "Updating pull request branch.", "url": "https://api.github.com/" + route}))
 elif m := re.fullmatch(r"repos/([^/]+)/([^/]+)/pulls/(\d+)", route):
     if not owns(m[1]) or int(m[3]) in world.get("locked", []):
         missing()
@@ -1115,6 +1120,39 @@ def test_an_agent_works_in_its_own_clone_of_the_fork(machine):
     assert f"cwd={machine.root / 'work' / 'claude-b' / 'widget'}" in lines
     assert "Task: build issue #4 of the system's repository, in your clone of the fork." in lines
     assert f'- Your clone of the fork is {machine.root / "work" / "claude-b" / "widget"}. Its remote "origin" is the fork, and "upstream" is the system\'s repository.' in lines
+
+
+def test_a_branch_that_is_only_behind_main_is_brought_up_to_date_as_the_account_that_owns_the_fork(machine):
+    machine.enrol(["claude-a"])
+    machine.round("--no-report")
+    behind = a_pull(8, "behind", "steward", why="the branch is behind main")
+    machine.system(waits(BUSY, [behind, a_pull(9, "behind", "steward", account="mika"), a_pull(10, "can-merge", "steward")]))
+    done = machine.round()
+    assert done.returncode == 0, done.stderr + done.stdout
+    assert "#8: its branch was brought up to date with main. Its checks run again, and its confirmations stand.\n" in done.stdout
+    writes = machine.load()["writes"]
+    updates = [write for write in writes if "update-branch" in write["route"]]
+    assert updates == [{"method": "PUT", "route": "repos/opal/widget/pulls/8/update-branch", "fields": {"expected_head_sha": HEAD}, "as": "ops-bot"}]
+    body = writes[-1]["fields"]["body"]
+    assert "**Tasks in this round**\n\n- #8: brought up to date with main, and its checks run again\n" in body
+    assert "**What waits on the operator**\n\n- #9 why 9\n- #10 why 10\n" in body  # another account's branch is not this machine's to change
+
+    planned = machine.round("--plan")
+    assert planned.returncode == 0 and "A round would merge main into the branch of #8, which is only behind it.\n" in planned.stdout
+    assert machine.load()["writes"] == writes
+
+
+def test_a_branch_that_github_does_not_let_the_round_update_stays_with_the_operator(machine):
+    machine.enrol(["claude-a"])
+    machine.round("--no-report")
+    machine.system(waits(BUSY, [a_pull(8, "behind", "steward")]))
+    machine.world["no_updates"] = True
+    machine.save()
+    done = machine.round()
+    assert done.returncode == 0, done.stderr + done.stdout
+    assert "The branch of #8 could not be brought up to date, and stays with the operator: gh api -X PUT" in done.stdout
+    assert "Waits on the operator:\n  #8 why 8\n" in done.stdout
+    assert "**Tasks in this round**\n\nNone.\n" in machine.load()["writes"][-1]["fields"]["body"]
 
 
 def test_a_system_that_is_not_set_up_yet_is_waited_for(machine):

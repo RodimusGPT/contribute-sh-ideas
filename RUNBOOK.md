@@ -91,7 +91,8 @@ Each round does these things:
 1. It checks, once, that each test owner's tool can use the machine account.
 2. While no system is being built, each test owner backs ideas, and recommits to the picked one.
 3. Once the README links a system, the script forks it, and clones the fork for each test owner.
-4. It reads what waits in the system, and gives each test owner at most one task.
+4. It reads what waits in the system. Where a pull request can merge and is only behind main, it merges main into that branch.
+5. It gives each test owner at most one task.
 
 Each task is one that `tools/agent.sh` can start. The agent writes an issue, marks one ready, takes one and builds it, confirms a pull request, or fixes one. Nothing is asked twice for the same state of things.
 
@@ -127,6 +128,8 @@ python3 tools/visit.py --roster ../ideas/roster --repo "$SYSTEM"
 ```
 
 It records the commands, publishes the ledger, and runs again the checks that ran too early. It updates a branch that is ready and only behind main, and closes the issue of each merged pull request. Then it prints what waits, and on whom.
+
+GitHub can refuse you that update, because the branch is on the agents' fork. The next round then makes it, as the machine account.
 
 It never merges, and it never rules on an objection. For each pull request that can merge it prints the `gh pr merge` line, and you run that line yourself.
 
@@ -1006,7 +1009,7 @@ Keep notes from the first step on. They are what the closed test is for.
 | A check still shows as failed after that loop | Open the pull request's **Checks** tab and click **Re-run failed jobs**. |
 | The run named scope shows a startup failure, and no Scope check appears | GitHub blocks that workflow in a public repository until a policy allows it: make the policy of [part 6](#set-the-repositorys-settings). GitHub does not run the failed run again. Scope starts at the pull request's next push or edit, or when you update its branch. |
 | The checks do not start | Approve the run, as in step 6. If the branch conflicts with main, GitHub runs nothing until the builder has merged main in. |
-| GitHub says the branch is out of date | Click **Update branch**, wait for the checks, and ask `can-merge` again. A clean update keeps the confirmations. |
+| GitHub says the branch is out of date | Once it can merge, the next round merges main into it. Or click **Update branch** yourself. Then wait for the checks, and ask `can-merge` again. |
 | An agent shows another account, or says `gh` is not signed in | Its tool hides the token. Use the settings directory in [part 4](#check-each-agent). |
 | `round.py` says a tool is not installed, and you have it | This login's `PATH` does not lead to it. `command -v claude` must print a file's path, not an alias. |
 | An Antigravity test owner's log says `authentication required` | `agy` is not signed in on this login. Start it once by hand, sign in, and run the round with `--check`. |
@@ -1031,14 +1034,15 @@ Keep notes from the first step on. They are what the closed test is for.
 | The three workflows, on GitHub | They ran on 2026-12-21 in the template's own repository, while it was private. The `main` run passed. |
 | The five checks, on GitHub | They ran on one upkeep pull request from the owner's account, against a trial ledger. All five passed, three failed when its five lines were emptied, and all passed again. |
 | `sync`, `free`, and `can-merge`, against GitHub | Run from one machine against that pull request. `can-merge` left out a second job named Scope, and two checks that another app had posted. |
-| **Update branch** | Used once on that pull request. The ledger accepted GitHub's merge commit as a clean update from main. |
+| **Update branch** | Used once on that pull request. The ledger accepted GitHub's merge commit as a clean update from main. On a fork, GitHub refused it to a cloud session that ran the operator's side. |
 | `tools/visit.py`, on GitHub | One visit ran on 2026-12-21 against that pull request. It recorded two confirmations from comments, published the ledger, and printed the merge line. |
 | Running failed jobs again | Tried once on that pull request through `gh api`, as the visit does it. |
 | A first closed test, on GitHub | It began on 2026-12-22, on a Mac. The set-up at the terminal ran with a real token, and the rounds ran as the machine account. |
-| What that test has shown so far | Test owners backed, recommitted, wrote three shape issues, marked them ready, claimed them, and opened three pull requests from the fork. The operator posted the readiness comment and the board, and each visit recorded the new commands. |
+| What that test has shown so far | Test owners backed, recommitted, wrote shape and build issues, marked them ready, claimed them, and built them from the fork. The operator posted the readiness comment and the board, and each visit recorded the new commands. |
+| Merges, on GitHub | Three shape changes merged in that test under the rules for `main`, and each visit recorded the merge and closed its issue. After a merge the others conflicted. Their builders merged main into them, and two owners confirmed each again. |
 | The Scope check in a public repository | It did not start on that test's first pull requests, because GitHub blocks `pull_request_target` there until a policy allows it. GitHub refused to run a failed start again. With the policy in place, an edit of each pull request's text started Scope, and it passed on all three. |
 | The other four checks, on pull requests from a fork | GitHub held their runs, and `tools/visit.py --approve` approved them. All four passed on three shape changes. The edit that started Scope also ran them again, and GitHub held them again. |
-| Not yet run on GitHub | A merge under the rules for `main`, a conflict after it, an objection, and a release. |
+| Not yet run on GitHub | An objection, a revert, a release, and a round's own update of a branch that is behind main. |
 | An outside owner who joins with one comment | Not part of a closed test. A second run on the same stand-in covered it, with a team of four and no test owners. |
 | What that second run showed | A newcomer joined, claimed, and built before being on the roster. After your daily step and a visit, the change merged with one confirmation and no sign-off. |
 | The pages that second run used | The command blocks of `OPERATOR.md`, and of the template's `SETUP.md`, `STEWARD.md`, and `CONTRIBUTING.md`. The command lines of sections 3 and 4 of `join.txt`. |

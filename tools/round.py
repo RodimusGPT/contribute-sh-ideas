@@ -1532,15 +1532,15 @@ def one_round(args: argparse.Namespace, place: Place) -> int:
     if system and other and asking and low(book.data.get("settled")) != low(system) and settings_due(os.environ.get(UNSETTLED, ""), time.time()):
         # The owner may be at this terminal. Only the owner can protect the system's branches, and this script does it on a yes.
         try:
-            made = settle(system, own_sign_in(), ANSWER_WAIT)
+            made, read = settle(system, own_sign_in(), ANSWER_WAIT), True
         except (GitHubError, AttributeError, KeyError, TypeError, ValueError) as exc:
             # GitHub refused a read, or answered in a layout that this script does not know. Either way the rounds go on.
             say(f"The settings of {system} could not be read, so the next round looks again: {exc}")
-            made = None
+            made, read = None, False
         if made:
             book.data["settled"] = system
             book.save()
-        else:
+        elif read:
             # The rounds go on. After a no this is asked again when the script is started anew, and otherwise an hour from now.
             os.environ[UNSETTLED] = "no" if made is False else str(int(time.time()))
     write_names(place, machine, ideas_repo, system)

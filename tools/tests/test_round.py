@@ -1708,6 +1708,9 @@ def test_settings_that_cannot_be_read_do_not_stop_the_round(machine, monkeypatch
     code, shown, _ = machine.talk([], "--allow-other-sign-in")
     assert code == 0 and "The settings of opal/widget could not be read, so the next round looks again:" in shown, shown
     assert "Forking opal/widget to ops-bot." in shown and as_owner(machine) == [] and "settled" not in machine.book()
+    # The next round does look again, as that line says: only a question that was asked waits an hour.
+    _, shown, _ = machine.talk([], "--allow-other-sign-in", "--every", "0.001", stop="Round 5, as ops-bot")
+    assert shown.count("The settings of opal/widget could not be read") >= 2 and "rest on settings" not in shown, shown
 
 
 def test_the_settings_are_read_as_the_owner_and_only_where_the_owner_can_make_them(machine, monkeypatch):

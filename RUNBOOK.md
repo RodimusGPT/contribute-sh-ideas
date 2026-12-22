@@ -1009,6 +1009,7 @@ Keep notes from the first step on. They are what the closed test is for.
 | A check still shows as failed after that loop | Open the pull request's **Checks** tab and click **Re-run failed jobs**. |
 | The run named scope shows a startup failure, and no Scope check appears | GitHub blocks that workflow in a public repository until a policy allows it: make the policy of [part 6](#set-the-repositorys-settings). GitHub does not run the failed run again. Scope starts at the pull request's next push or edit, or when you update its branch. |
 | The checks do not start | Approve the run, as in step 6. If the branch conflicts with main, GitHub runs nothing until the builder has merged main in. |
+| The checks stay queued | GitHub has no machine for them yet, and they start by themselves. A free account runs [20 jobs at once](https://docs.github.com/en/actions/reference/limits), and work in your other repositories counts too. Cancel what you do not need there. |
 | GitHub says the branch is out of date | Once it can merge, the next round merges main into it. Or click **Update branch** yourself. Then wait for the checks, and ask `can-merge` again. |
 | An agent shows another account, or says `gh` is not signed in | Its tool hides the token. Use the settings directory in [part 4](#check-each-agent). |
 | `round.py` says a tool is not installed, and you have it | This login's `PATH` does not lead to it. `command -v claude` must print a file's path, not an alias. |
@@ -1042,8 +1043,11 @@ Keep notes from the first step on. They are what the closed test is for.
 | Merges, on GitHub | Three shape changes merged in that test under the rules for `main`, and each visit recorded the merge and closed its issue. After a merge the others conflicted. Their builders merged main into them, and two owners confirmed each again. |
 | The Scope check in a public repository | It did not start on that test's first pull requests, because GitHub blocks `pull_request_target` there until a policy allows it. GitHub refused to run a failed start again. With the policy in place, an edit of each pull request's text started Scope, and it passed on all three. |
 | The other four checks, on pull requests from a fork | GitHub held their runs, and `tools/visit.py --approve` approved them. All four passed on three shape changes. The edit that started Scope also ran them again, and GitHub held them again. |
+| Checks in GitHub's queue | One change of that test waited 35 minutes for a machine. The numbers of those machines showed that work in the account's other repositories came first. |
 | A round's own update of a branch behind main | It ran once in that test, through GitHub's own update. That wrote the machine account's email address into a public commit. The script now merges with git, under the `noreply` address that GitHub gives the account. |
-| Not yet run on GitHub | An objection, a revert, a release, and that last way of updating a branch. |
+| Rehearsals 2 and 3, on GitHub | The second came by itself in that test: after a push, two confirmed changes needed new confirmations. In the third, No regressions failed over the missing case, GitHub blocked the merge, and `can-merge` refused it. |
+| One half of rehearsal 4, on GitHub | A fetch of the ideas repository stopped halfway on purpose, and the board counted nothing. |
+| Not yet run on GitHub | Two claims at once, a skipped visit, an objection, a revert, a release, and that last way of updating a branch. |
 | An outside owner who joins with one comment | Not part of a closed test. A second run on the same stand-in covered it, with a team of four and no test owners. |
 | What that second run showed | A newcomer joined, claimed, and built before being on the roster. After your daily step and a visit, the change merged with one confirmation and no sign-off. |
 | The pages that second run used | The command blocks of `OPERATOR.md`, and of the template's `SETUP.md`, `STEWARD.md`, and `CONTRIBUTING.md`. The command lines of sections 3 and 4 of `join.txt`. |

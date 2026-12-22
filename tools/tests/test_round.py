@@ -10,6 +10,7 @@ import signal
 import stat
 import subprocess
 import sys
+import threading
 import time
 
 import pytest
@@ -572,6 +573,10 @@ if method == "GET":
             runs = [] if world.get("no_runs") else [{"name": "Record", "app": {"id": 15368, "slug": "github-actions"}}, {"name": "Report", "app": {"id": 7, "slug": "another-app"}}]
             print(json.dumps({"total_count": len(runs), "check_runs": runs}))
         sys.exit(0)
+    m = re.fullmatch(r"repos/([^/]+/[^/]+)/pulls\?state=open", plain)
+    if m:
+        print(json.dumps(world.get("pulls", {}).get(m[1], [])))
+        sys.exit(0)
     m = re.fullmatch(r"users/([^/?]+)", plain)
     if m and m[1].lower() not in world.get("unseen", []):
         for account in (world["me"], world.get("kept") or {}, *(held["me"] for held in world.get("tokens", {}).values())):
@@ -593,6 +598,12 @@ elif m := re.fullmatch(r"repos/([^/]+/[^/]+)/issues/(\d+)", route):
     for item in world["get"][f"repos/{m[1]}/issues?state=open&creator={me['login']}"]:
         if item["number"] == int(m[2]):
             item["body"] = fields["body"]
+elif m := re.fullmatch(r"repos/([^/]+)/([^/]+)/pulls/(\d+)", route):
+    if not owns(m[1]) or int(m[3]) in world.get("locked", []):
+        missing()
+    for pull in world["pulls"][m[1] + "/" + m[2]]:
+        if pull["number"] == int(m[3]):
+            pull["body"] = fields["body"]
 elif m := re.fullmatch(r"repos/([^/]+)/([^/]+)", route):
     if not owns(m[1]):
         missing()
@@ -709,7 +720,7 @@ class Machine:
             "GIT_COMMITTER_NAME": "opal", "GIT_COMMITTER_EMAIL": "opal@example.invalid",
         }.items():  # fmt: skip
             monkeypatch.setenv(key, value)
-        for name in ("CLOSED_TEST_NAMES", "CLOSED_TEST_SHARED_LOGIN", "ROUND_RESTARTED", "STUB_SLEEP", rounds.DECLINED, rounds.UNSETTLED, *rounds.HIDES):
+        for name in ("CLOSED_TEST_NAMES", "CLOSED_TEST_SHARED_LOGIN", "ROUND_RESTARTED", "STUB_SLEEP", rounds.DECLINED, rounds.PRIVATE, rounds.UNSETTLED, rounds.RANG, *rounds.HIDES):
             monkeypatch.delenv(name, raising=False)
 
         desk = tmp_path / "desk" / "ideas"  # where the operator writes the ideas repository
@@ -1559,7 +1570,7 @@ def test_a_private_system_is_asked_about_between_rounds_when_its_owner_is_at_the
     machine.world["writes"] = []
     machine.save()
     machine.started()
-    asked = "Make opal/widget public now? [y/N]"
+    asked = "Make opal/widget public now? [y/n]"
     done = machine.round("--allow-other-sign-in")  # away from a terminal it waits for the operator, as before
     assert done.returncode == 4 and "GitHub shows ops-bot no repository opal/widget." in done.stderr and machine.load()["writes"] == []
     code, shown, _ = machine.talk([(asked, "n")], "--allow-other-sign-in", "--every", "0.001")
@@ -1576,7 +1587,7 @@ def test_a_private_system_is_asked_about_between_rounds_when_its_owner_is_at_the
     assert helpers.stdout == "\n!gh auth git-credential\n"
 
 
-SETTLE = "Make them on opal/widget now? [y/N]"
+SETTLE = "Make them on opal/widget now? [y/n]"
 MERGING = "A pull request merges with a merge commit only. Squash and rebase merging are switched off."
 MAIN = "main takes a change through a pull request only. The five checks must pass first, on a branch that is up to date. Nobody bypasses this rule, and you do not either."
 LEDGER = "ledger refuses a force push and a deletion, from you as well, so a recorded line stays recorded."
@@ -1652,21 +1663,97 @@ def test_a_no_to_the_settings_is_kept_for_the_run_and_the_rounds_go_on(machine, 
     # With nobody at the terminal the question runs out, and nothing is set.
     asked = []
     monkeypatch.setattr(rounds, "ask", lambda question, wait=None: asked.append((question, wait)))
-    assert rounds.settle("opal/widget", rounds.own_sign_in(), 120) is None and asked == [(SETTLE[: -len(" [y/N]")], 120)]
+    assert rounds.settle("opal/widget", rounds.own_sign_in(), 120) is None and asked == [(SETTLE[: -len(" [y/n]")], 120)]
     assert as_owner(machine) == []
 
 
-def test_a_question_that_nobody_answered_comes_again_an_hour_later_and_not_at_every_round(machine, monkeypatch):
-    assert rounds.settings_due("", 1000.0) and not rounds.settings_due("no", 10**10)
-    assert not rounds.settings_due("1000", 1000.0 + 3599) and rounds.settings_due("1000", 1000.0 + 3600)
-    assert rounds.settings_due("not a time", 0.0)
+def test_a_question_that_nobody_answers_stays_open_between_the_rounds(machine, monkeypatch):
     with_a_system(machine, monkeypatch)
-    monkeypatch.setenv(rounds.UNSETTLED, str(int(time.time()) - 60))  # a round of this run asked a minute ago, and nobody answered
-    code, shown, _ = machine.talk([], "--allow-other-sign-in")
-    assert code == 0 and "rest on settings" not in shown and "Forking opal/widget to ops-bot." in shown, shown
-    monkeypatch.setenv(rounds.UNSETTLED, str(int(time.time()) - 2 * 3600))
-    code, shown, left = machine.talk([(SETTLE, "n")], "--allow-other-sign-in")
-    assert code == 0 and left == [] and "Then they stay as they are." in shown, shown
+    monkeypatch.setenv(rounds.UNSETTLED, "1781000000")  # an older copy of this script asked in this run, and left the time here
+    _, shown, _ = machine.talk([], "--allow-other-sign-in", "--every", "0.02", stop="Round 5, as ops-bot")
+    before, *pauses = shown.split("The next round starts at ")
+    assert SETTLE not in before and len(pauses) == 3, shown  # no round waits for it, and every pause asks
+    for shown_then in pauses:
+        assert shown_then.count("5 are not in place yet:") == 1 and shown_then.count(SETTLE) == 1
+        assert "Nobody answered, so they stay as they are for now. This is asked again later." in shown_then
+    assert shown.count("\a") == 1 and as_owner(machine) == [] and "settled" not in machine.book()  # it rings once in a run
+
+
+def test_an_answer_in_the_pause_counts_at_once_and_the_next_round_follows(machine, monkeypatch):
+    with_a_system(machine, monkeypatch)
+    monkeypatch.setenv(rounds.UNSETTLED, "open")  # a round of this run asked, and nobody was there
+    began = time.monotonic()
+    answers = [("Round 2, as ops-bot", "y"), (SETTLE, ""), (SETTLE, "what is this"), (SETTLE, "Y")]
+    _, shown, left = machine.talk(answers, "--allow-other-sign-in", "--every", "10", stop="Round 3, as ops-bot")
+    assert left == [] and time.monotonic() - began < 100, shown  # the pause would have been ten minutes
+    # What was typed before the question was shown is no answer to it, and neither is Enter alone.
+    assert shown.count(SETTLE) == 3 and shown.count("Please type y or n, and then Enter.") == 2 and shown.count("\a") == 1
+    assert "The settings of opal/widget are in place.\n" in shown and machine.book()["settled"] == "opal/widget"
+    assert len(as_owner(machine)) == 5
+
+
+def test_a_private_system_is_asked_about_in_the_pause_until_its_owner_answers(machine, monkeypatch):
+    with_a_system(machine, monkeypatch)
+    machine.world["private"] = ["opal/widget"]
+    machine.save()
+    asked = "Make opal/widget public now? [y/n]"
+    monkeypatch.setenv(rounds.PRIVATE, "open")
+    # A yes starts the next round at once. The settings then come up for the first time, so that round asks about them itself.
+    _, shown, left = machine.talk([(asked, "y"), (SETTLE, "n")], "--allow-other-sign-in", "--every", "10", stop="Forking opal/widget to ops-bot.")
+    assert left == [] and "GitHub shows ops-bot no repository opal/widget." in shown and "opal/widget is public." in shown, shown
+    # The first of the two rounds ended before it counted, so both carry the same number.
+    assert shown.index("Round 2, as ops-bot") < shown.index("The next round starts at ") < shown.index(asked) < shown.rindex("Round 2, as ops-bot") < shown.index(SETTLE)
+    machine.load()
+    machine.world["private"] = ["opal/widget"]
+    machine.world["writes"] = []
+    machine.save()
+    code, shown, left = machine.talk([(asked, "n")], "--allow-other-sign-in", "--every", "10")
+    assert code == 4 and left == [] and "round.py: opal/widget stays private, so the agents cannot work in it." in shown, shown
+    assert machine.load()["writes"] == []
+
+
+def test_a_fault_in_a_question_ends_neither_the_pause_nor_the_script(capsys):
+    slept = []
+
+    def broken(wait):
+        raise KeyError("layout")
+
+    def refused(wait):
+        raise rounds.GitHubError("GitHub did not answer")
+
+    began = time.monotonic()
+    rounds.pause(0.3, [broken, refused, lambda wait: slept.append(wait)])
+    assert time.monotonic() - began >= 0.3 and slept == [0.3]
+    said = capsys.readouterr().err
+    assert "KeyError: 'layout'" in said and "round.py: GitHub did not answer\n" in said
+    began = time.monotonic()
+    rounds.pause(30, [lambda wait: True])
+    assert time.monotonic() - began < 5
+
+
+def test_a_yes_also_starts_scope_on_the_pull_requests_that_opened_before_its_policy(machine, monkeypatch):
+    with_a_system(machine, monkeypatch)
+    machine.world["pulls"] = {"opal/widget": [{"number": 3, "body": "Issue: #1\r\nUpkeep:\n\nWhat changed.\n"}, {"number": 5, "body": None}, {"number": 6, "body": "Issue: #4"}]}
+    machine.world["locked"] = [6]
+    machine.save()
+    code, shown, left = machine.talk([(SETTLE, "y")], "--allow-other-sign-in")
+    assert code == 0 and left == [], shown
+    assert "3 pull requests opened before that, with no Scope check. A yes also adds a hidden line to the text of each, which starts it." in shown
+    assert "  Started: the Scope check of pull request #3.\n  Started: the Scope check of pull request #5.\n  Not started: the Scope check of pull request #6. Any edit" in shown
+    assert shown.index(f"  Made: {REPORTS}") < shown.index("  Started: the Scope check of pull request #3.")
+    assert as_owner(machine)[-2:] == [("PATCH", "/pulls/3"), ("PATCH", "/pulls/5")]
+    texts = {pull["number"]: pull["body"] for pull in machine.load()["pulls"]["opal/widget"]}
+    assert texts == {3: f"Issue: #1\r\nUpkeep:\n\nWhat changed.\n\n{rounds.STARTS}\n", 5: f"\n\n{rounds.STARTS}\n", 6: "Issue: #4"}
+    assert machine.book()["settled"] == "opal/widget"  # the settings are in place, whatever became of a text
+
+
+def test_scope_is_not_started_where_github_refuses_its_policy(machine, monkeypatch):
+    with_a_system(machine, monkeypatch)
+    machine.world |= {"pulls": {"opal/widget": [{"number": 3, "body": "Issue: #1"}]}, "refuses": ["actions/policies"]}
+    machine.save()
+    code, shown, left = machine.talk([(SETTLE, "y")], "--allow-other-sign-in")
+    assert code == 0 and left == [] and f"  Not made: {SCOPE}" in shown and "Started: the Scope check" not in shown, shown
+    assert machine.load()["pulls"]["opal/widget"][0]["body"] == "Issue: #1"
 
 
 def test_a_setting_that_github_refuses_is_named_with_the_step_that_makes_it_by_hand(machine, monkeypatch):
@@ -1696,7 +1783,7 @@ def test_a_setting_that_github_refuses_is_named_with_the_step_that_makes_it_by_h
     world["refuses"] = []
     machine.world = world
     machine.save()
-    code, shown, left = machine.talk([("Make it on opal/widget now? [y/N]", "y")], "--allow-other-sign-in")
+    code, shown, left = machine.talk([("Make it on opal/widget now? [y/n]", "y")], "--allow-other-sign-in")
     assert code == 0 and left == [] and "One is not in place yet:" in shown and f"  Made: {REPORTS}\n" in shown, shown
     assert MAIN not in shown and machine.book()["settled"] == "opal/widget"
 
@@ -1706,11 +1793,11 @@ def test_settings_that_cannot_be_read_do_not_stop_the_round(machine, monkeypatch
     machine.world["get"]["repos/opal/widget/branches"] = ["main", "ledger"]  # a layout that the script does not know
     machine.save()
     code, shown, _ = machine.talk([], "--allow-other-sign-in")
-    assert code == 0 and "The settings of opal/widget could not be read, so the next round looks again:" in shown, shown
+    assert code == 0 and "The settings of opal/widget could not be read, and the script looks again later:" in shown, shown
     assert "Forking opal/widget to ops-bot." in shown and as_owner(machine) == [] and "settled" not in machine.book()
-    # The next round does look again, as that line says: only a question that was asked waits an hour.
+    # It does look again, as that line says: first in the round, and then in each pause.
     _, shown, _ = machine.talk([], "--allow-other-sign-in", "--every", "0.001", stop="Round 5, as ops-bot")
-    assert shown.count("The settings of opal/widget could not be read") >= 2 and "rest on settings" not in shown, shown
+    assert shown.count("The settings of opal/widget could not be read") == 3 and "rest on settings" not in shown and "\a" not in shown, shown
 
 
 def test_the_settings_are_read_as_the_owner_and_only_where_the_owner_can_make_them(machine, monkeypatch):
@@ -1759,17 +1846,55 @@ def test_the_settings_are_read_as_the_owner_and_only_where_the_owner_can_make_th
     assert "    By hand: in that repository's Settings, under Actions and then Policies, add an active policy that allows pull_request_target for .github/workflows/scope.yml." in said
 
 
-def test_a_question_between_rounds_does_not_wait_for_ever(machine, monkeypatch):
+def test_a_question_that_waits_takes_only_an_answer_typed_after_it(monkeypatch, capsys):
     lead, follow = pty.openpty()
+
+    def typed(text):
+        threading.Timer(0.3, os.write, (lead, text)).start()
+
+    monkeypatch.delenv(rounds.RANG, raising=False)
     with os.fdopen(follow, "r") as terminal:
         monkeypatch.setattr(sys, "stdin", terminal)
         began = time.monotonic()
         assert rounds.ask("Nobody is here?", wait=0.3) is None and time.monotonic() - began < 5
         os.write(lead, b"yes\n")
-        assert rounds.ask("And now?", wait=5) is True
+        assert rounds.ask("Typed too early?", wait=0.3) is None  # that line came before the question
+        typed(b"yes\n")
+        assert rounds.ask("And now?", wait=30) is True
+        typed(b"\nN\n")
+        assert rounds.ask("Enter, and then no?", wait=30) is False
+        typed(b"\x04")
+        began = time.monotonic()
+        assert rounds.ask("The input ends?", wait=30) is None and time.monotonic() - began < 20
+        capsys.readouterr()
+        assert rounds.ask("The input ends?", wait=0) is None and "\a" not in capsys.readouterr().out  # it rang already
+        assert rounds.ask("Something new?", wait=0) is None and "\a" in capsys.readouterr().out
+        # Without a time to wait, the person has just started the script: Enter alone is a no.
         os.write(lead, b"\n")
         assert rounds.ask("Enter alone?") is False
     os.close(lead)
+
+
+def test_a_script_in_the_background_of_its_terminal_asks_nothing(monkeypatch):
+    class Terminal:
+        def isatty(self):
+            return True
+
+        def fileno(self):
+            return 0
+
+    monkeypatch.setattr(sys, "stdin", Terminal())
+    monkeypatch.setattr(sys, "stdout", Terminal())
+    monkeypatch.setattr(os, "tcgetpgrp", lambda fd: os.getpgrp())
+    assert rounds.at_terminal()
+    monkeypatch.setattr(os, "tcgetpgrp", lambda fd: os.getpgrp() + 1)  # another job of the shell has the terminal
+    assert not rounds.at_terminal()
+
+    def gone(fd):
+        raise OSError("the terminal is gone")
+
+    monkeypatch.setattr(os, "tcgetpgrp", gone)
+    assert not rounds.at_terminal()
 
 
 def test_a_token_that_the_cli_cannot_read_back_is_not_kept(machine):

@@ -76,7 +76,11 @@ Later the README links a system. If that repository is still private, the script
 
 Once the system's repository is public, the script asks whether to make the settings that its rules rest on. On a yes it allows merge commits only, lets the Scope check start, protects `main` and `ledger`, and turns on private vulnerability reports. Those are steps 5 to 8, 10, and 12 of that repository's `SETUP.md`.
 
-The rule for `main` requires the five checks from the start, and it binds you too. A no leaves the settings as they are until the script's next start, and with no answer it asks again an hour later. Make them by hand before the first merge, if you say no.
+The rule for `main` requires the five checks from the start, and it binds you too. A no leaves the settings as they are until the script's next start. Make them by hand before the first merge, if you say no.
+
+A pull request that opened before the yes has no Scope check yet. The yes starts it, with a hidden line at the end of that pull request's text.
+
+Each of the two questions rings the terminal's bell when it first comes up. With no answer, it stands at the terminal between the rounds until you type `y` or `n`. A yes starts the next round at once.
 
 Away from a terminal the script asks nothing. It refuses to run where the GitHub CLI acts as you, or keeps your own sign-in behind the token. `--allow-other-sign-in` starts it beside your sign-in all the same, at your own risk.
 

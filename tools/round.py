@@ -20,6 +20,7 @@ this checkout, tries each agent tool, writes the roster, and starts the rounds.
 After that the same command asks nothing more. Later it asks two more things at
 that terminal: whether the system's repository becomes public, and whether it
 gets the settings that its rules rest on, such as the rule that protects main.
+With --every, a question that nobody answers stays open between the rounds.
 
 The agents act as the machine account, never as an owner. Away from a terminal
 the script asks nothing. It does not run where the GitHub CLI acts as an owner.
@@ -78,9 +79,11 @@ import shutil
 import signal
 import subprocess
 import sys
+import termios
 import threading
 import time
 import traceback
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 
@@ -110,13 +113,16 @@ OWNERS = 5  # the test owners that the set-up writes into the roster: four make 
 TOKEN_PAGE = "https://github.com/settings/tokens/new?scopes=public_repo&description=closed-test"
 HELPER = "!gh auth git-credential"  # in a test owner's clone, git takes its GitHub password from the GitHub CLI
 CHECK_MINUTES = 5  # how long a tool may take over the check that the set-up runs
-ANSWER_WAIT = 120  # how long a question that comes up between rounds waits for a person, in seconds
+ANSWER_WAIT = 120  # how long a round waits for a person's answer, in seconds
 DECLINED = "CLOSED_TEST_NO_SET_UP"  # set once the owner said no to the set-up, so that the rounds of this run do not offer it again
 CHECKS = ("Scope", "Build", "Issue tests", "No regressions", "Size and format")  # the five checks that a system's workflows report on a pull request
 ACTIONS = "github-actions"  # the app that runs a repository's workflows, by the name GitHub gives it
 SCOPE_WORKFLOW = ".github/workflows/scope.yml"  # the one workflow of a system that starts on pull_request_target, from the default branch
 POLICY = "Allow the Scope check"  # the name of the policy that lets it start
-UNSETTLED = "CLOSED_TEST_NO_SETTINGS"  # how the question about the system's settings ended in this run: "no", or the time when nobody answered
+STARTS = "<!-- The repository's owner edited this text, to start the Scope check. -->"  # the line that does so on a pull request
+PRIVATE = "CLOSED_TEST_PRIVATE"  # set once this run has asked whether the system's repository becomes public
+UNSETTLED = "CLOSED_TEST_NO_SETTINGS"  # set once this run has asked about the system's settings, and "no" once they are to stay as they are
+RANG = "CLOSED_TEST_RANG"  # the question that rang the terminal's bell last, so that one that stays open rings only once
 
 FIX = {
     "checks-failed": "{why}. Read what each failed check says on the pull request's page, and fix what it names.",
@@ -922,27 +928,79 @@ def post_report(ideas_repo: str, machine: str, text: str) -> None:
 
 
 def at_terminal() -> bool:
-    """True when a person can be asked: this script's input and its output are both a terminal."""
+    """True when a person can be asked: this script's input and output are a terminal, and it runs in the foreground there."""
     try:
-        return sys.stdin.isatty() and sys.stdout.isatty()
-    except (AttributeError, ValueError):
+        return sys.stdin.isatty() and sys.stdout.isatty() and os.tcgetpgrp(sys.stdin.fileno()) == os.getpgrp()
+    except (AttributeError, OSError, ValueError):
         return False
 
 
 def ask(question: str, wait: float | None = None) -> bool | None:
-    """A yes or a no from the person at the terminal. Only y or yes is a yes. None when `wait` seconds pass with no answer."""
-    sys.stdout.write(f"{question} [y/N] ")
-    sys.stdout.flush()
-    if wait is not None:
-        sys.stdout.write("\a")  # the terminal's bell: the question came up while nobody may be looking
+    """A yes or a no from the person at the terminal. Only y or yes is a yes.
+
+    With `wait`, the question came up while nobody may be looking. It rings the terminal's bell once in a run, and it stays
+    open for that many seconds. Then only y or n is an answer, typed after the question was shown: Enter alone decides
+    nothing, and neither does a line that was meant for something else. None when nobody has answered by then.
+    """
+    if wait is None:
+        sys.stdout.write(f"{question} [y/N] ")
         sys.stdout.flush()
-        if not select.select([sys.stdin], [], [], wait)[0]:
+        answer = sys.stdin.readline()
+        if not answer.endswith("\n"):
+            say()  # the input ended: that is a no
+        return answer.strip().lower() in ("y", "yes")
+    until = time.monotonic() + wait
+    try:
+        termios.tcflush(sys.stdin, termios.TCIFLUSH)
+    except (termios.error, OSError, ValueError):
+        pass  # what was typed before cannot be dropped here
+    bell = "" if os.environ.get(RANG) == question else "\a"
+    os.environ[RANG] = question
+    while True:
+        sys.stdout.write(f"{question} [y/n] {bell}")
+        sys.stdout.flush()
+        bell = ""
+        if not select.select([sys.stdin], [], [], max(0.0, until - time.monotonic()))[0]:
             say()
             return None
-    answer = sys.stdin.readline()
-    if not answer.endswith("\n"):
-        say()  # the input ended: that is a no
-    return answer.strip().lower() in ("y", "yes")
+        answer = sys.stdin.readline()
+        if not answer.endswith("\n"):
+            say()
+            return None  # the input ended: nobody is there to answer
+        if answer.strip().lower() in ("y", "yes", "n", "no"):
+            return answer.strip().lower() in ("y", "yes")
+        say("Please type y or n, and then Enter.")
+
+
+def put(name: str, question: Callable[[float], bool | None], later: list[Callable[[float], bool | None]]) -> bool | None:
+    """Ask the owner what a round came upon, and leave it open when nobody answers.
+
+    When it first comes up in a run it is asked at once, because whoever has just started the script is still there. After
+    that no round waits for it: `later` holds it for the pause after the round. `name` is what remembers that it was asked.
+    """
+    if name not in os.environ:
+        os.environ[name] = "open"
+        answer = question(ANSWER_WAIT)
+        if answer is not None:
+            return answer
+    later.append(question)
+    return None
+
+
+def pause(seconds: float, later: list[Callable[[float], bool | None]]) -> None:
+    """Wait for the next round. A question that is still open is asked for as long as that takes, and a yes starts the round at once."""
+    until = time.monotonic() + seconds
+    for question in later:
+        try:
+            if question(seconds):
+                return
+        except Stopped:
+            raise  # the owner said no to what the rounds cannot go on without
+        except GitHubError as exc:
+            print(f"round.py: {exc}", file=sys.stderr)
+        except (AttributeError, KeyError, OSError, TypeError, ValueError):
+            traceback.print_exc()  # an answer in a layout this script does not know, or a lost terminal, ends the question and not the script
+    time.sleep(max(0.0, until - time.monotonic()))
 
 
 def restart(env: dict[str, str]) -> None:
@@ -1071,6 +1129,7 @@ class Setting:
     step: str  # where SETUP.md of the system's repository has it, for making it by hand
     calls: list[tuple[str, str, dict | None]]  # the request that makes it: method, path, and body. A later one is tried when GitHub refuses the one before.
     hand: str = ""  # how to make it by hand, where the step's number alone would not do
+    scope: bool = False  # whether it is the one that lets the Scope check start
 
 
 def main_rule(checks: dict) -> dict:
@@ -1141,7 +1200,7 @@ def unsettled(repo: str, mine: dict[str, str]) -> list[Setting] | None:
         }
         what = "The Scope check can start. GitHub blocks its kind of workflow in a public repository, until a policy allows it there."
         hand = f"in that repository's Settings, under Actions and then Policies, add an active policy that allows pull_request_target for {SCOPE_WORKFLOW}."
-        lacking.append(Setting(what, "step 6", [("POST", f"repos/{repo}/actions/policies", allow)], hand))
+        lacking.append(Setting(what, "step 6", [("POST", f"repos/{repo}/actions/policies", allow)], hand, scope=True))
 
     protected = {str(item.get("name")): bool(item.get("protected")) for item in pages(f"repos/{repo}/branches", mine)}
     if "main" in protected:
@@ -1175,18 +1234,20 @@ def unsettled(repo: str, mine: dict[str, str]) -> list[Setting] | None:
     return lacking
 
 
-def settings_due(asked: str, now: float) -> bool:
-    """Whether the owner may be asked about the system's settings now. `asked` is how the question ended before in this run.
+def start_scope(repo: str, pulls: list[dict], mine: dict[str, str]) -> None:
+    """Start the Scope check on pull requests that opened before its policy.
 
-    After a no it is not asked again in this run. When nobody answered, it is asked again an hour later, and not at
-    every round: each question rings the terminal's bell, and holds the round up while it waits.
+    GitHub ended those starts at once, and it runs none of them again. An edit of a pull request's text starts the check.
+    It starts the other four again too, and GitHub may hold those for an approval, as it did when the pull request opened.
     """
-    if asked == "no":
-        return False
-    try:
-        return not asked or now - float(asked) >= HEARTBEAT
-    except ValueError:
-        return True
+    for pull in pulls:
+        text = f"{str(pull.get('body') or '').rstrip()}\n\n{STARTS}\n"
+        try:
+            send("PATCH", f"repos/{repo}/pulls/{pull['number']}", {"body": text}, env=mine)
+        except GitHubError as exc:
+            say(f"  Not started: the Scope check of pull request #{pull['number']}. Any edit of its text starts it. {exc}")
+        else:
+            say(f"  Started: the Scope check of pull request #{pull['number']}.")
 
 
 def settle(repo: str, mine: dict[str, str], wait: float | None = None) -> bool | None:
@@ -1201,16 +1262,19 @@ def settle(repo: str, mine: dict[str, str], wait: float | None = None) -> bool |
     say(f"The rules of {repo} rest on settings that only you, its owner, can make. {count} not in place yet:")
     for setting in lacking:
         say(f"  - {setting.what}")
+    waiting = pages(f"repos/{repo}/pulls?state=open", mine) if any(setting.scope for setting in lacking) else []
+    if waiting:
+        say(f"{some(len(waiting), 'pull request')} opened before that, with no Scope check. A yes also adds a hidden line to the text of each, which starts it.")
     say("Until then, only your own care keeps a failing change out of main. You can change each one again under the repository's Settings.")
     answer = ask(f"Make {'it' if len(lacking) == 1 else 'them'} on {repo} now?", wait)
     if not answer:
         if answer is False:
             say("Then they stay as they are. SETUP.md in that repository has each one, for making it by hand before the first merge.")
         else:
-            say("Nobody answered, so they stay as they are for now, and the round goes on.")
-            say("This is asked again in an hour. To be asked at once, stop this script with Ctrl-C and start it again.")
+            say("Nobody answered, so they stay as they are for now. This is asked again later.")
         return answer
     refused = 0
+    started: list[dict] = []  # it comes last, so that GitHub has taken the policy in by then
     for setting in lacking:
         why = ""
         for method, path, body in setting.calls:
@@ -1230,11 +1294,38 @@ def settle(repo: str, mine: dict[str, str], wait: float | None = None) -> bool |
             say(f"    By hand: {setting.hand or f'SETUP.md in that repository, {setting.step}.'}")
         else:
             say(f"  Made: {setting.what}")
+            if setting.scope:
+                started = waiting
+    start_scope(repo, started, mine)
     if refused:
         say(f"GitHub refused {some(refused, 'setting')}. Make {'it' if refused == 1 else 'them'} by hand before the first merge.")
         return False
     say(f"The settings of {repo} are in place.")
     return True
+
+
+def offer_settings(system: str, book: Book, wait: float) -> bool | None:
+    """Ask the owner about the system's settings, and keep the answer. The rounds go on whatever it is."""
+    try:
+        made = settle(system, own_sign_in(), wait)
+    except (GitHubError, AttributeError, KeyError, TypeError, ValueError) as exc:
+        # GitHub refused a read, or answered in a layout that this script does not know.
+        say(f"The settings of {system} could not be read, and the script looks again later: {exc}")
+        return None
+    if made:
+        book.data["settled"] = system
+        book.save()
+    elif made is False:
+        os.environ[UNSETTLED] = "no"  # this run does not ask again
+    return made
+
+
+def offer_public(system: str, wait: float) -> bool | None:
+    """Ask the owner whether the system's repository becomes public. The rounds cannot go on without it, so a no ends the script."""
+    answer = make_public(system, own_sign_in(), wait)
+    if answer is False:
+        raise Stopped(f"{system} stays private, so the agents cannot work in it. Start this again when you want to go on.", NOT_READY, final=True)
+    return answer
 
 
 def owner_names(tools: list[str], taken: set[str], count: int) -> list[str]:
@@ -1427,7 +1518,8 @@ def set_up(args: argparse.Namespace, place: Place, ideas_repo: str, mine: dict[s
 # --- one round -------------------------------------------------------------------------------
 
 
-def one_round(args: argparse.Namespace, place: Place) -> int:
+def one_round(args: argparse.Namespace, place: Place, later: list[Callable[[float], bool | None]]) -> int:
+    """One round. What only the owner can answer, and nobody has answered yet, goes into `later`."""
     for program in ("git", "gh", "sh", "make"):
         if shutil.which(program) is None:
             raise Stopped(f"{program} is not installed on this machine, or this login's PATH does not lead to it")
@@ -1521,28 +1613,13 @@ def one_round(args: argparse.Namespace, place: Place) -> int:
 
     system = current_system((place.ideas / "README.md").read_text(encoding="utf-8"))
     trouble = standing(system, machine) if system else None
-    if trouble and system and other and asking:
-        answer = make_public(system, own_sign_in(), ANSWER_WAIT)  # the owner may be at this terminal, and can say yes here
-        if answer:
-            trouble = standing(system, machine)
-        elif answer is False:
-            raise Stopped(f"{system} stays private, so the agents cannot work in it. Start this again when you want to go on.", NOT_READY, final=True)
+    if trouble and system and other and asking and put(PRIVATE, lambda wait: offer_public(system, wait), later):
+        trouble = standing(system, machine)  # the owner was at this terminal, and said yes
     if trouble:
         raise Stopped(trouble, NOT_READY)
-    if system and other and asking and low(book.data.get("settled")) != low(system) and settings_due(os.environ.get(UNSETTLED, ""), time.time()):
-        # The owner may be at this terminal. Only the owner can protect the system's branches, and this script does it on a yes.
-        try:
-            made, read = settle(system, own_sign_in(), ANSWER_WAIT), True
-        except (GitHubError, AttributeError, KeyError, TypeError, ValueError) as exc:
-            # GitHub refused a read, or answered in a layout that this script does not know. Either way the rounds go on.
-            say(f"The settings of {system} could not be read, so the next round looks again: {exc}")
-            made, read = None, False
-        if made:
-            book.data["settled"] = system
-            book.save()
-        elif read:
-            # The rounds go on. After a no this is asked again when the script is started anew, and otherwise an hour from now.
-            os.environ[UNSETTLED] = "no" if made is False else str(int(time.time()))
+    if system and other and asking and low(book.data.get("settled")) != low(system) and os.environ.get(UNSETTLED) != "no":
+        # Only the owner can protect the system's branches. The owner may be at this terminal, and this script does it on a yes.
+        put(UNSETTLED, lambda wait: offer_settings(system, book, wait), later)
     write_names(place, machine, ideas_repo, system)
     sitting: dict[str, str] = {}
     seated: list[str] = []
@@ -1689,9 +1766,10 @@ def main(argv: list[str]) -> int:
         return 2
     if (place.root / KEPT / "hosts.yml").is_file() and not any(os.environ.get(name) for name in HIDES):
         os.environ["GH_CONFIG_DIR"] = str(place.root / KEPT)  # the machine account's token, which the set-up took and kept there
+    later: list[Callable[[float], bool | None]] = []
     try:
         signal.pthread_sigmask(signal.SIG_UNBLOCK, HELD)  # held back while the script started again: a stop that came then counts now
-        code = one_round(args, place)
+        code = one_round(args, place, later)
     except Stopped as exc:
         print(f"round.py: {exc}", file=sys.stderr)
         code = exc.code
@@ -1716,7 +1794,7 @@ def main(argv: list[str]) -> int:
             following = time.strftime("%H:%M", time.localtime(time.time() + args.every * 60))
             say(f"The next round starts at {following}. Stop with Ctrl-C.")
             say()
-            time.sleep(args.every * 60)
+            pause(args.every * 60, later)
             fault = fault_in(me)
             if fault is None:
                 break
@@ -1724,6 +1802,9 @@ def main(argv: list[str]) -> int:
             subprocess.run(["git", "pull", "--quiet", "--ff-only"], cwd=place.ideas, capture_output=True, check=False)
         # Python cannot take a stop while it starts. Without this, Ctrl-C in that moment would end the script with an error.
         signal.pthread_sigmask(signal.SIG_BLOCK, HELD)
+    except Stopped as exc:
+        print(f"round.py: {exc}", file=sys.stderr)
+        return exc.code
     except KeyboardInterrupt:
         print("\nround.py: stopped.", file=sys.stderr)
         return 130

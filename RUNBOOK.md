@@ -1036,9 +1036,9 @@ Keep notes from the first step on. They are what the closed test is for.
 | Running failed jobs again | Tried once on that pull request through `gh api`, as the visit does it. |
 | A first closed test, on GitHub | It began on 2026-12-22, on a Mac. The set-up at the terminal ran with a real token, and the rounds ran as the machine account. |
 | What that test has shown so far | Test owners backed, recommitted, wrote three shape issues, marked them ready, claimed them, and opened three pull requests from the fork. The operator posted the readiness comment and the board, and each visit recorded the new commands. |
-| The Scope check in a public repository | It did not start on that test's first pull requests. Since 2026-12-02 GitHub blocks `pull_request_target` there until a policy allows it. GitHub refused to run a failed start again. |
-| The other four checks, on pull requests from a fork | GitHub held their runs, and `tools/visit.py --approve` approved them. All four passed on three shape changes. |
-| Not yet run on GitHub | Scope on a pull request from a fork, the rules for `main` and `ledger`, and a merge. |
+| The Scope check in a public repository | It did not start on that test's first pull requests, because GitHub blocks `pull_request_target` there until a policy allows it. GitHub refused to run a failed start again. With the policy in place, an edit of each pull request's text started Scope, and it passed on all three. |
+| The other four checks, on pull requests from a fork | GitHub held their runs, and `tools/visit.py --approve` approved them. All four passed on three shape changes. The edit that started Scope also ran them again, and GitHub held them again. |
+| Not yet run on GitHub | A merge under the rules for `main`, a conflict after it, an objection, and a release. |
 | An outside owner who joins with one comment | Not part of a closed test. A second run on the same stand-in covered it, with a team of four and no test owners. |
 | What that second run showed | A newcomer joined, claimed, and built before being on the roster. After your daily step and a visit, the change merged with one confirmation and no sign-off. |
 | The pages that second run used | The command blocks of `OPERATOR.md`, and of the template's `SETUP.md`, `STEWARD.md`, and `CONTRIBUTING.md`. The command lines of sections 3 and 4 of `join.txt`. |
@@ -1050,7 +1050,7 @@ Keep notes from the first step on. They are what the closed test is for.
 | The scripts on an older Python | Both sets of tests pass on Python 3.9, 3.10, and 3.13. A Mac's own Python is 3.9. `tools/round.py` ran on a Mac in that test. |
 | The set-up at the terminal | Its tests run the script at a stand-in terminal, against the stand-in for GitHub. They cover each no, each refused token, and a start that goes on. |
 | The set-up at the terminal, for real | All four steps ran in that test: the answer, the token, the public repository, and the roster. |
-| The system's settings at the terminal | The calls follow GitHub's REST documentation, and the tests run them against the stand-in. They have not run against GitHub. |
+| The system's settings at the terminal | One yes made them in that test, with the owner's own sign-in of the GitHub CLI. Merge commits only, both branch rules, and private reports were read back, and Scope shows that the policy works. The two Actions permissions were not read back. |
 | A clone's password helper | Tried with git 2.43: in a clone with this setting, only the named helper was asked for github.com, and another helper of the login was left out. |
 | The settings pages in part 6 | Taken from GitHub's documentation, as the template's `SETUP.md` cites it |
 | The private report at the end of part 9 | Taken from GitHub's documentation on 2026-12-21. It has no commands, and it was not run. |

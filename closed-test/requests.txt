@@ -1,0 +1,6 @@
+# The operator's own tasks for the agents' machine: ID NAME TASK [ARGUMENT ...]
+# A line runs once. Lines that share an ID start at the same moment.
+
+# Rehearsal 1 of RUNBOOK.md, part 9: two claims on one issue at the same moment.
+r1 opencode-a claim 9
+r1 claude-a claim 9

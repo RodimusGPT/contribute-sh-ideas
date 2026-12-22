@@ -31,11 +31,13 @@ Two commands stand in for most of this page. Each one reads what waits, does wha
 | The agents' machine | `python3 ideas/tools/round.py --every 10` | Gives each test owner's agent its next task, every ten minutes |
 | Your desk | `python3 tools/visit.py --roster ../ideas/roster --repo "$SYSTEM"` | Does one visit to the system's repository |
 
-You still do parts 1 to 3, the pick in part 5, part 6, and every merge. The rest of this page is then the reference for what the two commands do.
+Started at a terminal, the first command also sets the test up with you. You still create the machine account, and do part 2, the labels of part 3, the pick in part 5, part 6, and every merge.
+
+The rest of this page is then the reference for what the two commands do.
 
 ### On the agents' machine
 
-Install the tools and give the GitHub CLI the machine account's token, as [part 4](#install-and-sign-in) says. Then clone the ideas repository, and start the rounds:
+Install git, the GitHub CLI, and your agent tools, as [part 4](#install-and-sign-in) says. Then clone the ideas repository, and start the rounds:
 
 ```sh
 mkdir -p ~/closed-test && cd ~/closed-test
@@ -45,13 +47,36 @@ python3 ideas/tools/round.py --every 10
 
 It needs no file of names. It asks GitHub which account it acts as, and it reads the test owners from the roster.
 
-The script refuses to run where the GitHub CLI acts as you, or keeps your own sign-in behind the token. [Part 4](#part-4-set-up-the-agents-machine) says why the agents need a place of their own. `--allow-other-sign-in` starts it there all the same, at your own risk.
+### The set-up at the terminal
 
-With that option each agent is told that the login is not the agents' alone. It is to change nothing outside its work folder, and to read another test owner's change without running it.
+Start that command at a terminal where the GitHub CLI is signed in as you. The script then offers to set the test up, and it asks before each step.
 
-Until the roster names that account, it prints one line and waits. The line holds the account's login, its ID, and the agent tools it found. Those are what [part 3](#part-3-set-up-the-ideas-repository) needs for the roster.
+| Step | What you do | What the script does |
+| --- | --- | --- |
+| Where the agents run | Say yes to running them in this login | Remembers the answer, and tells each agent that the login is not its own |
+| The machine account | Create it on GitHub, make its token, and paste the token once | Tries the token, and keeps it in `~/closed-test/gh` |
+| A public ideas repository | Say yes | Makes the repository public |
+| The roster | Say yes to your standing agreement | Tries each agent tool, writes the roster as one commit, and starts the rounds |
 
-After that, each round does these things:
+That stands in for the token of part 1, the roster of part 3, and the sign-in and the checks of part 4. A no at any step ends the script. The next start goes on where it stopped.
+
+The script never shows the token, and never passes it to a program as an argument. It refuses your own token, a fine-grained one, and one that cannot write to a public repository. It asks before it keeps one that can do more than `public_repo`.
+
+Only a tool that could use the machine account gets test owners. The roster holds five, spread over those tools, such as `claude-a`, `codex-a`, and `claude-b`.
+
+Your own login is the quick place for the agents, and not the safe one. [Part 4](#part-4-set-up-the-agents-machine) says why they need a place of their own. Each agent is told to change nothing outside its work folder, and to read another test owner's change without running it.
+
+In a login with no GitHub sign-in at all, the script asks only for the token. It then prints one line for the operator, with the account's login, its ID, and the agent tools it found. Those are what [part 3](#part-3-set-up-the-ideas-repository) needs for the roster.
+
+If the machine account's token is already in your shell, the script offers the steps that are left. After a no it goes on as it does away from a terminal.
+
+Later the README links a system. If that repository is still private, the script asks at the same terminal whether to make it public.
+
+Away from a terminal the script asks nothing. It refuses to run where the GitHub CLI acts as you, or keeps your own sign-in behind the token. `--allow-other-sign-in` starts it beside your sign-in all the same, at your own risk.
+
+### What a round does
+
+Each round does these things:
 
 1. It checks, once, that each test owner's tool can use the machine account.
 2. While no system is being built, each test owner backs ideas, and recommits to the picked one.
@@ -115,6 +140,8 @@ With `--approve` it also approves the held runs of a pull request that changes n
 4. Copy the token. It goes on the agents' machine and nowhere else.
 
 GitHub's page on [personal access tokens](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens) shows each screen. Never invite the machine account to a repository: a collaborator could merge.
+
+GitHub's [terms](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service) allow a person one free machine account, and a person has to create it. [The set-up at the terminal](#the-set-up-at-the-terminal) links the token's page with the scope filled in, and takes the token from you.
 
 ### The file of names
 
@@ -214,7 +241,7 @@ for LABEL in idea seed ready picked released stopped; do
 done
 ```
 
-Write the roster: one file for you, and one for each test owner.
+Write the roster: one file for you, and one for each test owner. [The set-up at the terminal](#the-set-up-at-the-terminal) writes the same files for you, once you agree.
 
 ```sh
 cd ~/closed-test/ideas
@@ -277,7 +304,7 @@ Install git, the GitHub CLI, Python 3.9 or later, make, and your agent tools the
 
 On a Mac, `xcode-select --install` brings git, make, and a Python that will do. `brew install gh` brings the GitHub CLI. A second user account sees a tool only when its own `PATH` leads to it.
 
-Then give the GitHub CLI the machine account's token:
+Then give the GitHub CLI the machine account's token. [The set-up at the terminal](#the-set-up-at-the-terminal) does this step and the next two for you. By hand it is:
 
 ```sh
 export GH_TOKEN=paste-the-token-here
@@ -966,6 +993,8 @@ Keep notes from the first step on. They are what the closed test is for.
 | GitHub says the branch is out of date | Click **Update branch**, wait for the checks, and ask `can-merge` again. A clean update keeps the confirmations. |
 | An agent shows another account, or says `gh` is not signed in | Its tool hides the token. Use the settings directory in [part 4](#check-each-agent). |
 | `round.py` says a tool is not installed, and you have it | This login's `PATH` does not lead to it. `command -v claude` must print a file's path, not an alias. |
+| `round.py` says GitHub no longer accepts the kept token | The token ran out, or was deleted. Start the script at a terminal, and paste a new one. |
+| `round.py` offers the set-up again | It found a step undone: the roster, the public repository, or your yes to this login. Each step that is done is passed over. |
 | `agent.sh` says the GitHub CLI acts as you | You are at your desk. Agents start only on the agents' machine. |
 | GitHub refuses a push to the fork over a workflow file | An upkeep change altered a workflow, and the token lacks [the `workflow` scope](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/scopes-for-oauth-apps). Sign in as the machine account in the browser and click **Sync fork**. |
 | The machine account's comments do not show for you | Open its profile page while signed out. If the page is missing, GitHub has hidden the new account, and only GitHub Support can restore it. |
@@ -997,6 +1026,9 @@ Keep notes from the first step on. They are what the closed test is for.
 | The start line for each agent tool in `tools/agent.sh` | Taken from each tool's documentation on 2026-12-21. None was run. |
 | Starting a tool in a folder it does not know | Codex wants a git repository, and Gemini CLI wants a trusted folder. Each start line now says the folder is fine, as its documentation describes. |
 | The scripts on an older Python | Both sets of tests pass on Python 3.9, 3.10, and 3.13. A Mac's own Python is 3.9. Nothing was run on a Mac. |
+| The set-up at the terminal | Its tests run the script at a stand-in terminal, against the stand-in for GitHub. They cover each no, each refused token, and a start that goes on. |
+| What the set-up was not tried with | A real terminal on a Mac, a real token, and the calls that make a repository public and write the roster. GitHub's documentation describes those calls. |
+| A clone's password helper | Tried with git 2.43: in a clone with this setting, only the named helper was asked for github.com, and another helper of the login was left out. |
 | The settings pages in part 6 | Taken from GitHub's documentation, as the template's `SETUP.md` cites it |
 | The private report at the end of part 9 | Taken from GitHub's documentation on 2026-12-21. It has no commands, and it was not run. |
 

@@ -3,8 +3,11 @@ import fcntl
 import json
 import os
 import pathlib
+import pty
+import select
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -20,6 +23,7 @@ NAMES = ["claude-a", "claude-b", "codex-a", "codex-b", "gemini-a"]
 TEAM = NAMES[:4]  # gemini-a is the spare: it builds and writes, and confirms nothing yet
 HEAD = "a" * 40
 BOT = {"login": "ops-bot", "id": 900}
+TOKEN = "ghp_" + "m" * 36  # the machine account's token, as the owner pastes it at the set-up
 
 
 # --- the parts that read this checkout ---------------------------------------------------
@@ -427,17 +431,29 @@ def test_the_report_names_tasks_and_no_path():
 # --- whole rounds, against stand-ins for GitHub, for git's remotes, and for the agent tools -------
 
 FAKE_GH = r"""#!/usr/bin/env python3
-import json, os, pathlib, re, shutil, sys
+import json, os, pathlib, re, shutil, subprocess, sys, tempfile
 
 args = sys.argv[1:]
 with open(os.environ["STUB_LOG"], "a") as log:
     log.write("gh " + " ".join(args) + "\n")
 path = pathlib.Path(os.environ["FAKE_WORLD"])
 world = json.loads(path.read_text())
-if args[:1] != ["api"] or world.get("signed_out"):
-    sys.stderr.write("gh: not signed in\n")
+remotes = pathlib.Path(os.environ["FAKE_REMOTES"])
+
+
+def signed_out():
+    sys.stderr.write("To get started with GitHub CLI, please run:  gh auth login\n")
+    sys.exit(4)
+
+
+def missing():
+    sys.stderr.write("gh: Not Found (HTTP 404)\n")
     sys.exit(1)
-method, fields, jq, route = "GET", {}, None, None
+
+
+if args[:1] != ["api"] or world.get("signed_out"):
+    signed_out()
+method, fields, jq, route, headers, given = "GET", {}, None, None, False, None
 rest = args[1:]
 while rest:
     word = rest.pop(0)
@@ -448,30 +464,92 @@ while rest:
         fields[key] = value
     elif word == "--jq":
         jq = rest.pop(0)
+    elif word == "-i":
+        headers = True
+    elif word == "--input":
+        rest.pop(0)
+        given = json.loads(sys.stdin.read())
     else:
         route = word
-me = world["me"]
-if world.get("kept") and not os.environ.get("GH_TOKEN") and not os.environ.get("GH_CONFIG_DIR"):
+
+# Who the CLI acts as: a token in the environment comes first, then settings kept elsewhere, then the sign-in this login keeps.
+token, folder = os.environ.get("GH_TOKEN"), os.environ.get("GH_CONFIG_DIR")
+me, scopes = world["me"], ""
+if "tokens" in world:  # this test tells its accounts apart by their tokens, as GitHub does
+    if not token and folder:
+        hosts = pathlib.Path(folder) / "hosts.yml"
+        found = re.search(r"oauth_token: (\S+)", hosts.read_text()) if hosts.exists() else None
+        if not found or world.get("reads_no_folder"):  # the second: a CLI that does not take a token from such a file
+            signed_out()
+        token = found[1]
+    if token:
+        if token not in world["tokens"]:
+            if headers:
+                print("HTTP/2.0 401 Unauthorized\n")
+            sys.stderr.write("gh: Bad credentials (HTTP 401)\n")
+            sys.exit(1)
+        me, scopes = world["tokens"][token]["me"], world["tokens"][token]["scopes"]
+    elif world.get("kept"):
+        me = world["kept"]
+    else:
+        signed_out()
+elif world.get("kept") and not token and not folder:
     me = world["kept"]  # the sign-in that the CLI keeps on this login, behind the token or the settings kept elsewhere
+
+
+def owns(owner):
+    return me["login"].lower() == owner.lower()
+
+
+def on_disk(owner, name):
+    return (remotes / owner / (name + ".git")).exists()
+
+
+def in_bare(owner, name, *words):
+    return subprocess.run(["git", "--git-dir", str(remotes / owner / (name + ".git")), *words], capture_output=True, text=True, check=True).stdout.strip()
+
+
 if route == "user":
+    if headers:
+        print("HTTP/2.0 200 OK\nX-Oauth-Scopes: " + scopes + "\n")
     print(me[jq[1:]] if jq else json.dumps(me))
     sys.exit(0)
 if method == "GET":
     plain = re.sub(r"[?&](per_page|page)=\d+", "", route)
-    if plain not in world["get"]:
-        # A repository that the test made on disk is public, and this account is a stranger to it, unless the test hid it.
-        m = re.fullmatch(r"repos/([^/]+)/([^/?]+)", plain)
-        if m and plain not in world.get("hidden", []) and (pathlib.Path(os.environ["FAKE_REMOTES"]) / m[1] / (m[2] + ".git")).exists():
-            print(json.dumps({"full_name": m[1] + "/" + m[2], "private": False, "permissions": {"pull": True, "push": False}}))
+    if plain in world["get"]:
+        print(json.dumps(world["get"][plain]))
+        sys.exit(0)
+    m = re.fullmatch(r"repos/([^/]+)/([^/?]+)", plain)
+    if m and on_disk(m[1], m[2]):
+        # A repository that the test made on disk is public, and an account is a stranger to it, unless the test hid it.
+        # Its owner sees it either way, and can change it.
+        full = m[1] + "/" + m[2]
+        private = full in world.get("private", [])
+        if owns(m[1]) or (not private and plain not in world.get("hidden", [])):
+            may = {"pull": True, "push": owns(m[1]), "admin": owns(m[1])}
+            print(json.dumps({"full_name": full, "private": private, "default_branch": "main", "permissions": may}))
             sys.exit(0)
-        sys.stderr.write("gh: Not Found (HTTP 404)\n")
-        sys.exit(1)
-    print(json.dumps(world["get"][plain]))
-    sys.exit(0)
-world["writes"].append({"method": method, "route": route, "fields": fields})
+    m = re.fullmatch(r"repos/([^/]+)/([^/?]+)/branches(?:/([^/?]+))?", plain)
+    if m and on_disk(m[1], m[2]) and owns(m[1]):
+        if m[3]:
+            tip = {"sha": in_bare(m[1], m[2], "rev-parse", m[3]), "commit": {"tree": {"sha": in_bare(m[1], m[2], "rev-parse", m[3] + "^{tree}")}}}
+            print(json.dumps({"name": m[3], "commit": tip}))
+        else:
+            print(json.dumps([{"name": name} for name in in_bare(m[1], m[2], "for-each-ref", "--format=%(refname:short)", "refs/heads").split()]))
+        sys.exit(0)
+    m = re.fullmatch(r"users/([^/?]+)", plain)
+    if m and m[1].lower() not in world.get("unseen", []):
+        for account in (world["me"], world.get("kept") or {}, *(held["me"] for held in world.get("tokens", {}).values())):
+            if account.get("login", "").lower() == m[1].lower():
+                print(json.dumps(account))
+                sys.exit(0)
+    missing()
+record = {"method": method, "route": route, "fields": fields, "as": me["login"]}
+if given is not None:
+    record["given"] = given
+world["writes"].append(record)
 if m := re.fullmatch(r"repos/([^/]+)/([^/]+)/forks", route):
     world["get"][f"repos/{me['login']}/{m[2]}"] = {"fork": True, "parent": {"full_name": f"{m[1]}/{m[2]}"}}
-    remotes = pathlib.Path(os.environ["FAKE_REMOTES"])
     shutil.copytree(remotes / m[1] / f"{m[2]}.git", remotes / me["login"] / f"{m[2]}.git")
 elif m := re.fullmatch(r"repos/([^/]+/[^/]+)/issues", route):
     mine = world["get"].setdefault(f"repos/{m[1]}/issues?state=open&creator={me['login']}", [])
@@ -480,6 +558,36 @@ elif m := re.fullmatch(r"repos/([^/]+/[^/]+)/issues/(\d+)", route):
     for item in world["get"][f"repos/{m[1]}/issues?state=open&creator={me['login']}"]:
         if item["number"] == int(m[2]):
             item["body"] = fields["body"]
+elif m := re.fullmatch(r"repos/([^/]+)/([^/]+)", route):
+    if not owns(m[1]):
+        missing()
+    if fields.get("private") == "false":
+        world["private"] = [full for full in world.get("private", []) if full != m[1] + "/" + m[2]]
+elif m := re.fullmatch(r"repos/([^/]+)/([^/]+)/git/(trees|commits)", route):
+    if not owns(m[1]):
+        missing()
+    made = world.setdefault("made", {})
+    sha = "%040x" % (len(made) + 1)
+    made[sha] = given
+    print(json.dumps({"sha": sha}))
+elif m := re.fullmatch(r"repos/([^/]+)/([^/]+)/git/refs/heads/([^/]+)", route):
+    # The commit that the two calls before this one described now becomes a real one, on the remote that the test keeps on disk.
+    if not owns(m[1]):
+        missing()
+    commit = world["made"][given["sha"]]
+    with tempfile.TemporaryDirectory() as tmp:
+        subprocess.run(["git", "clone", "--quiet", str(remotes / m[1] / (m[2] + ".git")), tmp], check=True, capture_output=True)
+        if subprocess.run(["git", "rev-parse", "HEAD"], cwd=tmp, capture_output=True, text=True).stdout.strip() != commit["parents"][0]:
+            sys.stderr.write("gh: Update is not a fast forward (HTTP 422)\n")
+            sys.exit(1)
+        for blob in world["made"][commit["tree"]]["tree"]:
+            target = pathlib.Path(tmp) / blob["path"]
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(blob["content"])
+        subprocess.run(["git", "add", "-A"], cwd=tmp, check=True)
+        subprocess.run(["git", "commit", "--quiet", "-m", commit["message"]], cwd=tmp, check=True, capture_output=True)
+        subprocess.run(["git", "push", "--quiet", "origin", "HEAD:" + m[3]], cwd=tmp, check=True, capture_output=True)
+    print(json.dumps({"ref": "refs/heads/" + m[3]}))
 path.write_text(json.dumps(world))
 """
 
@@ -535,7 +643,7 @@ class Machine:
             "GIT_COMMITTER_NAME": "opal", "GIT_COMMITTER_EMAIL": "opal@example.invalid",
         }.items():  # fmt: skip
             monkeypatch.setenv(key, value)
-        for name in ("CLOSED_TEST_NAMES", "CLOSED_TEST_SHARED_LOGIN", "ROUND_RESTARTED", "STUB_SLEEP", *rounds.HIDES):
+        for name in ("CLOSED_TEST_NAMES", "CLOSED_TEST_SHARED_LOGIN", "ROUND_RESTARTED", "STUB_SLEEP", rounds.DECLINED, *rounds.HIDES):
             monkeypatch.delenv(name, raising=False)
 
         desk = tmp_path / "desk" / "ideas"  # where the operator writes the ideas repository
@@ -606,6 +714,40 @@ class Machine:
 
     def round(self, *args):
         return subprocess.run([sys.executable, str(self.ideas / "tools" / "round.py"), *args], capture_output=True, text=True, check=False)
+
+    def talk(self, answers, *args, limit=120):
+        """Run the round at a terminal, with a person at it.
+
+        `answers` is a list of pairs: what the terminal shows, and what the person then types.
+        Returns the exit code, everything the terminal showed, and the questions that never came.
+        """
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.execve(sys.executable, [sys.executable, str(self.ideas / "tools" / "round.py"), *args], os.environ)
+        shown, mark, waiting, until = b"", 0, list(answers), time.time() + limit
+        try:
+            while True:
+                at = shown.find(waiting[0][0].encode(), mark) if waiting else -1
+                if at >= 0:
+                    mark = at + len(waiting[0][0].encode())
+                    os.write(fd, waiting.pop(0)[1].encode() + b"\n")
+                    continue
+                if not select.select([fd], [], [], 1)[0]:
+                    if time.time() > until:
+                        os.kill(pid, signal.SIGKILL)
+                        break
+                    continue
+                try:
+                    chunk = os.read(fd, 65536)
+                except OSError:
+                    break  # the script ended, and its end of the terminal closed
+                if not chunk:
+                    break
+                shown += chunk
+        finally:
+            os.close(fd)
+        code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+        return code, shown.decode(errors="replace").replace("\r\n", "\n"), [text for text, _ in waiting]
 
     def started(self):
         """The agent tools that were started since the last look: (tool, test owner, the task's first line)."""
@@ -836,7 +978,7 @@ def test_the_first_round_of_a_system_forks_it_clones_it_and_gives_the_turns(mach
     done = machine.round()
     assert done.returncode == 0, done.stderr + done.stdout
     fork, report = machine.load()["writes"]
-    assert fork == {"method": "POST", "route": "repos/opal/widget/forks", "fields": {"default_branch_only": "true"}}
+    assert fork == {"method": "POST", "route": "repos/opal/widget/forks", "fields": {"default_branch_only": "true"}, "as": "ops-bot"}
     for name in NAMES:
         clone = machine.root / "work" / name / "widget"
         config = machine.git("config", "--local", "--list", cwd=clone).stdout
@@ -1025,3 +1167,369 @@ def test_a_round_that_is_ended_takes_its_task_with_it(machine, monkeypatch):
         child.kill()
     assert child.returncode == 130
     assert subprocess.run(["pgrep", "-f", "sleep 31"], capture_output=True, check=False).stdout == b""
+
+
+# --- the set-up, with the owner at a terminal ----------------------------------------------------
+
+YES = "Set the test up now? [y/N]"
+HERE = "Run the agents in this login? [y/N]"
+PASTE = "Token (Enter alone stops):"
+PUBLIC = "Make opal/contribute-sh-ideas public now? [y/N]"
+WRITE = "Write the roster? [y/N]"
+
+
+def fresh(machine, private=True):
+    """Before any set-up: the owner's own login, a private ideas repository, an empty roster, and a machine account that GitHub knows."""
+    (machine.desk / "roster" / "opal.yml").unlink()
+    (machine.desk / "roster" / "README.md").write_text("The roster.\n")
+    machine.publish("Empty the roster")
+    machine.world |= {
+        "kept": {"login": "opal", "id": 91, "type": "User"},
+        "tokens": {TOKEN: {"me": {"login": "ops-bot", "id": 900, "type": "User"}, "scopes": "public_repo"}},
+        "private": ["opal/contribute-sh-ideas"] if private else [],
+    }
+    machine.save()
+
+
+def roster_on_github(machine):
+    machine.git("pull", "--quiet", "origin", "main", cwd=machine.desk)
+    return {path.stem: path.read_text() for path in (machine.desk / "roster").glob("*.yml")}
+
+
+def test_at_a_terminal_the_owner_is_led_through_the_set_up_and_the_rounds_start(machine):
+    fresh(machine)
+    code, shown, left = machine.talk([(YES, "y"), (HERE, "y"), (PASTE, TOKEN), (PUBLIC, "y"), (WRITE, "y")])
+    assert code == 0 and left == [], shown
+    for line in (
+        "you are at this terminal as opal, who owns opal/contribute-sh-ideas.",
+        "Step 1 of 4. Where the agents run",
+        "Step 2 of 4. The machine account and its token",
+        "https://github.com/settings/tokens/new?scopes=public_repo&description=closed-test",
+        "The token is kept. The agents act on GitHub as ops-bot (id 900).",
+        "Step 3 of 4. A public ideas repository",
+        "It has 1 branch: main.",
+        "opal/contribute-sh-ideas is public.",
+        "Step 4 of 4. Your agent tools, and the roster",
+        "These tools can use ops-bot: claude, codex, gemini.",
+        "This would add 6 files to opal/contribute-sh-ideas, as one commit to main in your name:",
+        "  one file for each test owner: claude-a, codex-a, gemini-a, claude-b, codex-b",
+        "as your standing agreement to rule 16 of RULES.md.",
+        "The set-up is done. The rounds start now, as ops-bot.",
+        "Round 1, as ops-bot, for opal/contribute-sh-ideas.",
+        "Warning: the agents can reach the GitHub sign-in of opal on this login, as you agreed when you set the test up.",
+    ):
+        assert line in shown, line
+    # The token is shown nowhere: not at the terminal, not among any program's arguments, and not to an agent.
+    assert TOKEN not in shown and TOKEN not in machine.log.read_text()
+    kept = machine.root / "gh"
+    assert stat.S_IMODE(kept.stat().st_mode) == 0o700 and stat.S_IMODE((kept / "hosts.yml").stat().st_mode) == 0o600
+    assert (kept / "hosts.yml").read_text() == f"github.com:\n    oauth_token: {TOKEN}\n    user: ops-bot\n    git_protocol: https\n"
+
+    world = machine.load()
+    assert world["private"] == []
+    mine = [(w["method"], w["route"].replace("repos/opal/contribute-sh-ideas", "")) for w in world["writes"] if w["as"] == "opal"]
+    assert mine == [("PATCH", ""), ("POST", "/git/trees"), ("POST", "/git/commits"), ("PATCH", "/git/refs/heads/main")]
+    publication, tree, commit, branch = (w for w in world["writes"] if w["as"] == "opal")
+    assert publication["fields"] == {"private": "false"} and branch["given"]["force"] is False
+    assert [blob["path"] for blob in tree["given"]["tree"]] == [f"roster/{name}.yml" for name in (*sorted(NAMES), "opal")]
+    assert all((blob["mode"], blob["type"]) == ("100644", "blob") for blob in tree["given"]["tree"])
+    assert commit["given"]["message"] == "Add the operator and the test owners" and len(commit["given"]["parents"]) == 1
+    assert [(w["method"], w["route"]) for w in world["writes"] if w["as"] == "ops-bot"] == [("POST", "repos/opal/contribute-sh-ideas/issues")]
+
+    roster = roster_on_github(machine)
+    assert sorted(roster) == ["claude-a", "claude-b", "codex-a", "codex-b", "gemini-a", "opal"]
+    today = time.strftime("%Y-%m-%d", time.gmtime())
+    assert roster["opal"] == (
+        "name: opal\noperator: true\naccounts:\n  - login: opal\n    id: 91\n    kind: personal\n"
+        f"  - login: ops-bot\n    id: 900\n    kind: machine\nagreed: {today}\n"
+    )
+    assert roster["codex-b"] == "name: codex-b\ntest: true\naccounts:\n  - login: ops-bot\n    id: 900\n    kind: machine\n"
+    assert machine.git("log", "-1", "--format=%s", cwd=machine.desk).stdout == "Add the operator and the test owners\n"
+
+    # Each tool was tried once before the roster was written. The first round checked the other two names, and all five backed.
+    log = machine.log.read_text()
+    started = machine.started()
+    assert [(tool, owner) for tool, owner, _ in started[:5]] == [("claude", "claude-a"), ("codex", "codex-a"), ("gemini", "gemini-a"), ("claude", "claude-b"), ("codex", "codex-b")]
+    assert all(task.startswith("Task: run these five commands") for _, _, task in started[:5])
+    assert sorted(owner for _, owner, _ in started[5:]) == sorted(NAMES) and all(task.startswith("Task: read every open idea") for _, _, task in started[5:])
+    assert log.index("tool=gemini") < log.index("/git/trees")
+    assert log.count("- This login is not the agents' alone.") == 10  # every agent that started was told
+    assert machine.book()["shared"] == "opal"
+
+    # From then on the same command needs no option and asks nothing, at a terminal or away from one.
+    again = machine.round()
+    assert again.returncode == 0 and "Round 2, as ops-bot" in again.stdout and "as you agreed when you set the test up" in again.stdout
+    code, shown, _ = machine.talk([])
+    assert code == 0 and "Round 3, as ops-bot" in shown and "[y/N]" not in shown
+
+
+def test_the_roster_that_the_set_up_writes_passes_the_roster_tool(tmp_path):
+    pytest.importorskip("yaml")
+    files = rounds.roster_files({"login": "opal", "id": 91}, {"login": "ops-bot", "id": 900}, rounds.owner_names(["claude", "codex"], set(), 5), "2026-12-22", True)
+    for name, text in files.items():
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text(text)
+    done = subprocess.run([sys.executable, str(SOURCE / "tools" / "roster.py"), str(tmp_path / "roster")], capture_output=True, text=True, check=False)
+    assert done.returncode == 0 and "1 registered owner(s), 5 test owner(s), 0 problem(s)" in done.stdout, done.stdout + done.stderr
+    names = [entry["name"] for entry in rounds.read_roster(tmp_path / "roster") if entry["test"] and entry["accounts"] == [{"login": "ops-bot", "id": 900, "kind": "machine"}]]
+    assert names == ["claude-a", "claude-b", "claude-c", "codex-a", "codex-b"]
+
+
+def test_names_go_over_the_tools_in_turn_and_pass_over_what_is_taken():
+    assert rounds.owner_names(["claude", "codex", "gemini"], set(), 5) == ["claude-a", "codex-a", "gemini-a", "claude-b", "codex-b"]
+    assert rounds.owner_names(["claude"], {"claude-a", "claude-c"}, 3) == ["claude-b", "claude-d", "claude-e"]
+    assert rounds.owner_names(["opencode"], set(), 1) == ["opencode-a"]
+
+
+def test_a_no_at_any_step_ends_the_script_and_the_next_start_goes_on_where_it_stopped(machine):
+    fresh(machine)
+    # No to the set-up itself: nothing is asked again ten minutes later, although the rounds were to repeat.
+    code, shown, left = machine.talk([(YES, "n")], "--every", "0.001")
+    assert code == 2 and left == [] and "round.py: nothing was set up." in shown and "The next round starts" not in shown
+    assert not (machine.root / "gh").exists() and machine.load()["writes"] == [] and machine.started() == []
+    # No to this login for the agents: nothing is kept.
+    code, shown, _ = machine.talk([(YES, "y"), (HERE, "")])
+    assert code == 2 and "round.py: nothing was changed." in shown and PASTE not in shown
+    assert not (machine.root / "gh").exists() and not (machine.root / "round" / "state.json").exists()
+    # No to a public repository: the token and the first answer are kept, and nothing on GitHub changed.
+    code, shown, _ = machine.talk([(YES, "y"), (HERE, "y"), (PASTE, TOKEN), (PUBLIC, "no")])
+    assert code == 2 and "round.py: opal/contribute-sh-ideas stays private, so the agents cannot work yet." in shown
+    assert machine.load()["private"] == ["opal/contribute-sh-ideas"] and machine.load()["writes"] == []
+    # The next start asks neither of those again. A no to the roster leaves the repository public and the roster as it was.
+    code, shown, left = machine.talk([(YES, "y"), (PUBLIC, "y"), (WRITE, "n")])
+    assert code == 2 and left == [], shown
+    assert "You have agreed to run them in this login." in shown and "This login holds the token already. The agents act on GitHub as ops-bot (id 900)." in shown and PASTE not in shown
+    assert "round.py: the roster was not written, so no agent has a turn yet." in shown
+    assert machine.load()["private"] == [] and sorted(roster_on_github(machine)) == []
+    assert len(machine.started()) == 3  # the three tools were tried, and no round began
+    # And the one after that has one question left.
+    code, shown, left = machine.talk([(YES, "y"), (WRITE, "y")])
+    assert code == 0 and left == [], shown
+    assert "opal/contribute-sh-ideas is public already." in shown and "Round 1, as ops-bot" in shown
+    assert len(roster_on_github(machine)) == 6
+
+
+def test_a_token_is_tried_before_it_is_kept(machine):
+    fresh(machine)
+    own, narrow, wide, unknown = "ghp_" + "o" * 36, "ghp_" + "n" * 36, "ghp_" + "w" * 36, "ghp_" + "u" * 36
+    machine.world["tokens"] |= {
+        own: {"me": {"login": "Opal", "id": 91, "type": "User"}, "scopes": "public_repo"},
+        narrow: {"me": {"login": "ops-bot", "id": 900, "type": "User"}, "scopes": "read:user"},
+        wide: {"me": {"login": "ops-bot", "id": 900, "type": "User"}, "scopes": "repo, workflow"},
+    }
+    machine.save()
+    typed = [("github_pat_" + "f" * 40, "That is a fine-grained token"), ("hello there", "That is not a token as GitHub writes them."),
+             (unknown, "GitHub does not accept that token."), (own, "That token is your own: it acts as Opal. An agent must never hold it."),
+             (narrow, "it lacks the scope public_repo"), (wide, "That token can do more than the test needs: repo, workflow.")]  # fmt: skip
+    answers = [(YES, "y"), (HERE, "y"), *((PASTE, token) for token, _ in typed), ("Use it all the same? [y/N]", "n"), (PASTE, "")]
+    code, shown, left = machine.talk(answers)
+    assert code == 2 and left == [], shown
+    for _, said_then in typed:
+        assert said_then in shown
+    assert "round.py: no token was given, so the set-up stopped here." in shown
+    assert not (machine.root / "gh").exists() and machine.load()["writes"] == []
+    for token, _ in typed:
+        assert token not in shown and token not in machine.log.read_text()
+    # A wider token is kept only on a yes. The marks that a terminal can put around a paste, and blanks, are left out.
+    code, shown, _ = machine.talk([(YES, "y"), (PASTE, f"\x1b[200~ {wide} \x1b[201~"), ("Use it all the same? [y/N]", "y"), (PUBLIC, "n")])
+    assert code == 2 and f"oauth_token: {wide}\n" in (machine.root / "gh" / "hosts.yml").read_text()
+
+
+def test_away_from_a_terminal_the_script_asks_nothing(machine):
+    fresh(machine)
+    done = machine.round()
+    assert done.returncode == 2 and done.stdout == ""
+    assert "acts as opal, an owner's own account. Agents never run where you are signed in as yourself." in done.stderr
+    assert "Start this at a terminal, with nothing piped, and it sets the test up with you" in done.stderr
+    code, shown, _ = machine.talk([], "--plan")  # a plan changes nothing, so it asks nothing either
+    assert code == 2 and "[y/N]" not in shown and "an owner's own account" in shown
+    assert machine.load()["writes"] == [] and not (machine.root / "gh").exists()
+
+
+def test_with_the_token_already_in_front_the_set_up_takes_up_from_there(machine, monkeypatch):
+    fresh(machine, private=False)
+    monkeypatch.setenv("GH_TOKEN", TOKEN)  # as part 4 of the runbook has it, with the owner's own sign-in behind
+    code, shown, left = machine.talk([(YES, "y"), (HERE, "y"), (WRITE, "y")])
+    assert code == 0 and left == [], shown
+    assert PASTE not in shown and "opal/contribute-sh-ideas is public already." in shown and "Round 1, as ops-bot" in shown
+    assert not (machine.root / "gh").exists() and len(roster_on_github(machine)) == 6
+    assert [w["as"] for w in machine.load()["writes"]] == ["opal", "opal", "opal", "ops-bot"]
+
+
+def test_with_the_token_in_front_a_no_leaves_the_round_as_it_is_away_from_a_terminal(machine, monkeypatch):
+    fresh(machine, private=False)
+    monkeypatch.setenv("GH_TOKEN", TOKEN)
+    code, shown, left = machine.talk([(YES, "n")], "--allow-other-sign-in")
+    assert code == 3 and left == [], shown
+    assert "It offers this again when you start it anew." in shown and "Step 1 of 4" not in shown
+    assert "\n  machine account: ops-bot (id 900); agent tools here: claude, codex, gemini\n" in shown  # the line for an operator who writes the roster
+    assert machine.load()["writes"] == [] and machine.started() == []
+    monkeypatch.setenv("CLOSED_TEST_NO_SET_UP", "1")  # what that no leaves for the rounds that follow it in the same run
+    code, shown, _ = machine.talk([], "--allow-other-sign-in")
+    assert code == 3 and YES not in shown and "machine account: ops-bot (id 900)" in shown
+
+
+def test_the_option_stands_for_the_yes_to_this_login(machine, monkeypatch):
+    fresh(machine, private=False)
+    monkeypatch.setenv("GH_TOKEN", TOKEN)
+    code, shown, left = machine.talk([(YES, "y"), (WRITE, "y")], "--allow-other-sign-in")
+    assert code == 0 and left == [] and HERE not in shown and "because of --allow-other-sign-in" in shown
+    assert "shared" not in machine.book()
+
+
+def test_a_login_with_no_sign_in_is_asked_for_the_token_alone(machine):
+    fresh(machine, private=False)
+    machine.world["kept"] = None  # a login that is for the agents alone
+    machine.save()
+    done = machine.round()
+    assert done.returncode == 2 and "the GitHub CLI is not signed in on this machine" in done.stderr
+    code, shown, left = machine.talk([(PASTE, TOKEN)])
+    assert code == 3 and left == [], shown
+    assert "The GitHub CLI is not signed in here." in shown and "If this login is for the agents alone, go on." in shown
+    assert "\n  machine account: ops-bot (id 900); agent tools here: claude, codex, gemini\n" in shown and YES not in shown
+    assert (machine.root / "gh" / "hosts.yml").exists() and TOKEN not in shown
+    # A token that GitHub no longer accepts is asked for again at a terminal, and named away from one.
+    (machine.root / "gh" / "hosts.yml").write_text((machine.root / "gh" / "hosts.yml").read_text().replace(TOKEN, "ghp_" + "x" * 36))
+    done = machine.round()
+    assert done.returncode == 2 and "GitHub no longer accepts the machine account's token that is kept in" in done.stderr
+    assert "Start this at a terminal, and it asks for a new one." in done.stderr
+    code, shown, _ = machine.talk([(PASTE, TOKEN)])
+    assert code == 3 and "It may have run out." in shown and "machine account: ops-bot (id 900)" in shown
+    assert f"oauth_token: {TOKEN}\n" in (machine.root / "gh" / "hosts.yml").read_text()
+
+
+def test_a_tool_that_cannot_use_the_account_gets_no_test_owner(machine, monkeypatch):
+    fresh(machine, private=False)
+    monkeypatch.setenv("STUB_ANSWER_codex", "gh: not signed in")
+    code, shown, left = machine.talk([(YES, "y"), (HERE, "y"), (PASTE, TOKEN), (WRITE, "y")])
+    assert code == 0 and left == [], shown
+    assert "codex-a's tool did not show the machine account's ID." in shown and "These tools can use ops-bot: claude, gemini." in shown
+    assert sorted(roster_on_github(machine)) == ["claude-a", "claude-b", "claude-c", "gemini-a", "gemini-b", "opal"]
+    assert "codex" not in {tool for tool, _, _ in machine.started()[3:]}  # after its one try, codex is not started again
+
+
+def test_with_no_tool_that_works_no_roster_is_written(machine, monkeypatch):
+    fresh(machine, private=False)
+    for tool in ("claude", "codex", "gemini"):
+        monkeypatch.setenv(f"STUB_EXIT_{tool}", "1")
+    code, shown, _ = machine.talk([(YES, "y"), (HERE, "y"), (PASTE, TOKEN)])
+    assert code == 2 and WRITE not in shown and "round.py: no agent tool here could use the machine account." in shown
+    assert machine.load()["writes"] == []
+
+
+def test_an_account_that_github_hides_is_named_at_the_set_up(machine):
+    fresh(machine, private=False)
+    machine.world["unseen"] = ["ops-bot"]
+    machine.save()
+    code, shown, _ = machine.talk([(YES, "y"), (HERE, "y"), (PASTE, TOKEN), (WRITE, "n")])
+    assert code == 2 and "Warning: GitHub does not show ops-bot to other accounts." in shown
+
+
+def test_the_owners_own_roster_file_is_never_rewritten(machine):
+    fresh(machine, private=False)
+    (machine.desk / "roster" / "opal.yml").write_text("name: opal\naccounts:\n  - login: opal\n    id: 91\n    kind: personal\n")
+    machine.publish("The owner registered before, with no machine account")
+    code, shown, _ = machine.talk([(YES, "y"), (HERE, "y"), (PASTE, TOKEN)])
+    assert code == 2 and "roster/opal.yml is yours, and it does not name ops-bot as your machine account." in shown
+    assert WRITE not in shown and machine.load()["writes"] == [] and machine.started() == []
+    # With the account in the owner's file, only the test owners are added.
+    (machine.desk / "roster" / "opal.yml").write_text(
+        "name: opal\noperator: true\naccounts:\n  - login: opal\n    id: 91\n    kind: personal\n  - login: ops-bot\n    id: 900\n    kind: machine\n"
+    )
+    machine.publish("Name the machine account")
+    code, shown, left = machine.talk([(YES, "y"), (WRITE, "y")])
+    assert code == 0 and left == [], shown
+    assert "This would add 5 files" in shown and "roster/opal.yml: you, as the operator" not in shown and "rule 16" not in shown
+    assert "agreed" not in roster_on_github(machine)["opal"]
+
+
+def test_a_private_system_is_asked_about_between_rounds_when_its_owner_is_at_the_terminal(machine, monkeypatch):
+    machine.enrol()
+    machine.world |= {"kept": {"login": "opal", "id": 91, "type": "User"}, "tokens": {TOKEN: {"me": dict(BOT, type="User"), "scopes": "public_repo"}}}
+    machine.save()
+    monkeypatch.setenv("GH_TOKEN", TOKEN)
+    assert machine.round("--allow-other-sign-in").returncode == 0
+    machine.system(waits([an_issue(5, "free", "anyone")], []))
+    machine.load()
+    machine.world["private"] = ["opal/widget"]
+    machine.world["writes"] = []
+    machine.save()
+    machine.started()
+    asked = "Make opal/widget public now? [y/N]"
+    done = machine.round("--allow-other-sign-in")  # away from a terminal it waits for the operator, as before
+    assert done.returncode == 4 and "GitHub shows ops-bot no repository opal/widget." in done.stderr and machine.load()["writes"] == []
+    code, shown, _ = machine.talk([(asked, "n")], "--allow-other-sign-in", "--every", "0.001")
+    assert code == 4 and "round.py: opal/widget stays private, so the agents cannot work in it." in shown and "The next round starts" not in shown
+    assert machine.load()["writes"] == [] and machine.started() == []
+    code, shown, left = machine.talk([(asked, "y")], "--allow-other-sign-in")
+    assert code == 0 and left == [], shown
+    assert "It has 2 branches: ledger, main." in shown and "opal/widget is public." in shown and "Forking opal/widget to ops-bot." in shown
+    first, second = machine.load()["writes"][:2]
+    assert (first["as"], first["method"], first["route"], first["fields"]) == ("opal", "PATCH", "repos/opal/widget", {"private": "false"})
+    assert (second["as"], second["route"]) == ("ops-bot", "repos/opal/widget/forks")
+    # In each test owner's clone, git takes its GitHub password from the GitHub CLI, and from no keychain of this login.
+    helpers = machine.git("config", "--local", "--get-all", "credential.https://github.com.helper", cwd=machine.root / "work" / "claude-a" / "widget")
+    assert helpers.stdout == "\n!gh auth git-credential\n"
+
+
+def test_a_question_between_rounds_does_not_wait_for_ever(machine, monkeypatch):
+    lead, follow = pty.openpty()
+    with os.fdopen(follow, "r") as terminal:
+        monkeypatch.setattr(sys, "stdin", terminal)
+        began = time.monotonic()
+        assert rounds.ask("Nobody is here?", wait=0.3) is None and time.monotonic() - began < 5
+        os.write(lead, b"yes\n")
+        assert rounds.ask("And now?", wait=5) is True
+        os.write(lead, b"\n")
+        assert rounds.ask("Enter alone?") is False
+    os.close(lead)
+
+
+def test_a_token_that_the_cli_cannot_read_back_is_not_kept(machine):
+    fresh(machine)
+    machine.world["reads_no_folder"] = True
+    machine.save()
+    code, shown, _ = machine.talk([(YES, "y"), (HERE, "y"), (PASTE, TOKEN)])
+    assert code == 2 and "round.py: the GitHub CLI did not take the token from" in shown and "Nothing was kept." in shown
+    assert "set GH_TOKEN in this shell, and start this again" in shown and TOKEN not in shown
+    assert not (machine.root / "gh").exists() and machine.load()["writes"] == [] and machine.load()["private"] == ["opal/contribute-sh-ideas"]
+
+
+def test_a_shell_that_holds_the_owners_own_token_still_runs_the_rounds_as_the_machine_account(machine, monkeypatch):
+    fresh(machine, private=False)
+    own = "ghp_" + "o" * 36
+    machine.world["tokens"][own] = {"me": {"login": "opal", "id": 91, "type": "User"}, "scopes": "repo"}
+    machine.world["kept"] = None  # the CLI keeps no sign-in here: the owner's token is in every shell instead
+    machine.save()
+    monkeypatch.setenv("GH_TOKEN", own)
+    code, shown, left = machine.talk([(YES, "y"), (HERE, "y"), (PASTE, TOKEN), (WRITE, "y")])
+    assert code == 0 and left == [] and "Round 1, as ops-bot" in shown, shown
+    # The agents never see that token, and they are told that the login is not theirs alone, as its owner said at the set-up.
+    assert machine.log.read_text().count("- This login is not the agents' alone.") == 10
+    # Every later start puts the kept token in front of that one, at a terminal and away from one, and asks nothing.
+    again = machine.round()
+    assert again.returncode == 0 and "Round 2, as ops-bot" in again.stdout, again.stderr
+    code, shown, _ = machine.talk([])
+    assert code == 0 and "Round 3, as ops-bot" in shown and "[y/N]" not in shown
+    assert own not in machine.log.read_text() and all(w["as"] == "ops-bot" for w in machine.load()["writes"][3:])
+
+
+def test_the_offer_waits_for_a_person_only_at_the_first_start(machine, monkeypatch):
+    fresh(machine)
+    place = rounds.Place(machine.ideas)
+    args = rounds.argparse.Namespace(allow_other_sign_in=False)
+    monkeypatch.setenv("GH_CONFIG_DIR", str(machine.tmp / "nothing-here"))  # the calls below are the owner's: the sign-in this login keeps
+    mine = rounds.own_sign_in()
+    waited = []
+
+    monkeypatch.setattr(rounds, "ask", lambda question, wait=None: waited.append(wait))  # nobody answers
+    assert rounds.set_up(args, place, "opal/contribute-sh-ideas", mine, None) is None and waited == [None]
+    book = rounds.Book(place.own / "state.json")
+    book.data["round"] = 7  # rounds have run, so the script may be alone at its terminal
+    book.save()
+    assert rounds.set_up(args, place, "opal/contribute-sh-ideas", mine, None) is None and waited == [None, rounds.ANSWER_WAIT]
+    assert machine.load()["writes"] == [] and not (machine.root / "gh").exists()
+    monkeypatch.setattr(rounds, "ask", lambda question, wait=None: False)
+    with pytest.raises(rounds.Stopped) as stopped:
+        rounds.set_up(args, place, "opal/contribute-sh-ideas", mine, None)
+    assert stopped.value.final and "nothing was set up" in str(stopped.value)

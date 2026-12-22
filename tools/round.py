@@ -7,21 +7,32 @@ Usage:
   python3 tools/round.py --plan        say what a round would start, and start nothing
   python3 tools/round.py --check       check every test owner's tool again, then go on
 
-Run it on the agents' machine, from a clone of the ideas repository, with the
-GitHub CLI signed in as the machine account. It needs no file of names. It
-asks GitHub which account it acts as, and reads everything else from this
-repository: the test owners from roster/, and the system from README.md.
+Run it where the agents are to work, from a clone of the ideas repository. It
+needs no file of names. It asks GitHub which account it acts as, and reads
+everything else from this repository: the test owners from roster/, and the
+system from README.md.
 
-It does not run where the GitHub CLI acts as an owner. It does not run either
-where the CLI keeps another sign-in behind the token, unless you add
---allow-other-sign-in: the agents start with their prompts off, and could use it.
-And it gives no turn in a repository that the machine account cannot see, or
-can write to: the agents work in public repositories, as any stranger does.
+Started at a terminal where the GitHub CLI acts as the repository's owner, it
+offers to set the test up, and it asks before each step. Three things take a
+person: creating the machine account on GitHub, pasting its token once, and
+saying yes to what becomes public. The script keeps the token in gh/, beside
+this checkout, tries each agent tool, writes the roster, and starts the rounds.
+After that the same command asks nothing more. Later it asks one more thing at
+that terminal: whether the system's repository becomes public.
+
+The agents act as the machine account, never as an owner. Away from a terminal
+the script asks nothing. It does not run where the GitHub CLI acts as an owner.
+It does not run either where the CLI keeps another sign-in behind the token,
+unless the owner agreed to that at the set-up, or you add --allow-other-sign-in:
+the agents start with their prompts off, and could use it. And it gives no turn
+in a repository that the machine account cannot see, or can write to: the
+agents work in public repositories, as any stranger does.
 
 One round does this:
   1. Pulls this repository.
   2. Finds the test owners whose roster files name the account it acts as.
-     If there are none, it prints one line to send to the operator.
+     If there are none, and the owner is not at the terminal, it prints one
+     line to send to the operator.
   3. Checks, once, that each test owner's tool can use that account.
   4. Starts what the operator asked for in closed-test/requests.txt.
   5. Reads what waits, and on whom. While no system is being built, the test
@@ -41,7 +52,8 @@ takes. A line runs once. Lines that share an ID start at the same moment.
 The script keeps its own files beside this checkout, in round/: what it has
 asked so far (state.json), one log for each task (logs/), and a clone of the
 system's repository that it reads from. Each test owner's clone of the fork
-is in work/, where tools/agent.sh expects it.
+is in work/, where tools/agent.sh expects it. In each of those clones git takes
+its GitHub password from the GitHub CLI alone, and so from the machine account.
 
 After each round it writes what it did into one issue of its own in the
 ideas repository, so that the operator can follow from their desk. The issue
@@ -53,11 +65,13 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import fcntl
+import getpass
 import hashlib
 import json
 import os
 import pathlib
 import re
+import select
 import shlex
 import shutil
 import signal
@@ -89,6 +103,13 @@ OLDEST = (3, 9)  # the Python a Mac brings with its developer tools, and the old
 TOKENS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")  # what the GitHub CLI reads before its own sign-in
 HIDES = (*TOKENS, "GH_CONFIG_DIR")  # and what can stand in front of the sign-in this login keeps: a token, or settings kept elsewhere
 HELD = (signal.SIGINT, signal.SIGTERM)  # a stop that arrives while the script starts again waits for the new copy to take it
+KEPT = "gh"  # the folder beside this checkout that holds the machine account's token, once the set-up has taken it
+OWNERS = 5  # the test owners that the set-up writes into the roster: four make the team, and the fifth is the spare
+TOKEN_PAGE = "https://github.com/settings/tokens/new?scopes=public_repo&description=closed-test"
+HELPER = "!gh auth git-credential"  # in a test owner's clone, git takes its GitHub password from the GitHub CLI
+CHECK_MINUTES = 5  # how long a tool may take over the check that the set-up runs
+ANSWER_WAIT = 120  # how long a question that comes up between rounds waits for a person, in seconds
+DECLINED = "CLOSED_TEST_NO_SET_UP"  # set once the owner said no to the set-up, so that the rounds of this run do not offer it again
 
 FIX = {
     "checks-failed": "{why}. Read what each failed check says on the pull request's page, and fix what it names.",
@@ -121,11 +142,12 @@ NEXT_ISSUE = (
 
 
 class Stopped(Exception):
-    """The round cannot go on. `code` is the exit code."""
+    """The round cannot go on. `code` is the exit code. `final` ends the script even with --every: a person said no."""
 
-    def __init__(self, message: str, code: int = 2):
+    def __init__(self, message: str, code: int = 2, final: bool = False):
         super().__init__(message)
         self.code = code
+        self.final = final
 
 
 class GitHubError(RuntimeError):
@@ -144,6 +166,11 @@ def digest(*parts: object) -> str:
     return hashlib.sha256("\n".join(str(part) for part in parts).encode("utf-8")).hexdigest()[:12]
 
 
+def some(count: int, one: str, more: str | None = None) -> str:
+    """A count with its word: 1 file, 6 files."""
+    return f"{count} {one if count == 1 else more or one + 's'}"
+
+
 def lasted(seconds: float) -> str:
     minutes, rest = divmod(int(seconds), 60)
     return f"{minutes} min {rest} s" if minutes else f"{rest} s"
@@ -152,9 +179,10 @@ def lasted(seconds: float) -> str:
 # --- GitHub and git ------------------------------------------------------------------
 
 
-def gh(*args: str) -> str:
+def gh(*args: str, env: dict[str, str] | None = None, given: str | None = None) -> str:
+    """Run the GitHub CLI. `env` says which sign-in it uses, and `given` is what it reads as the request's body."""
     try:
-        done = subprocess.run(["gh", *args], capture_output=True, text=True, check=False)
+        done = subprocess.run(["gh", *args], capture_output=True, text=True, check=False, env=env, input=given)
     except OSError as exc:
         raise Stopped(f"the GitHub CLI (gh) could not be started: {exc}") from exc
     if done.returncode != 0:
@@ -162,22 +190,22 @@ def gh(*args: str) -> str:
     return done.stdout
 
 
-def api(path: str) -> object:
+def api(path: str, env: dict[str, str] | None = None) -> object:
     """One GET request. `path` is a REST path such as repos/OWNER/NAME/issues/3."""
-    text = gh("api", path)
+    text = gh("api", path, env=env)
     try:
         return json.loads(text)
     except ValueError as exc:
         raise GitHubError(f"gh api {path} did not return JSON") from exc
 
 
-def pages(path: str) -> list:
+def pages(path: str, env: dict[str, str] | None = None) -> list:
     """Every page of a list."""
     separator = "&" if "?" in path else "?"
     items: list = []
     page = 1
     while True:
-        chunk = api(f"{path}{separator}per_page=100&page={page}")
+        chunk = api(f"{path}{separator}per_page=100&page={page}", env)
         if not isinstance(chunk, list):
             raise GitHubError(f"gh api {path} did not return a list")
         items.extend(chunk)
@@ -186,19 +214,24 @@ def pages(path: str) -> list:
         page += 1
 
 
-def send(method: str, path: str, text: dict[str, str] | None = None, typed: dict[str, str] | None = None) -> None:
-    """One write to GitHub. This script makes two kinds: the machine account's fork, and its own report issue."""
+def send(method: str, path: str, text: dict[str, str] | None = None, typed: dict[str, str] | None = None, env: dict[str, str] | None = None) -> None:
+    """One write to GitHub. As the machine account this script makes two kinds: the account's fork, and its own report issue."""
     args = ["api", "-X", method, path]
     for key, value in (text or {}).items():
         args += ["-f", f"{key}={value}"]
     for key, value in (typed or {}).items():
         args += ["-F", f"{key}={value}"]
-    gh(*args)
+    gh(*args, env=env)
+
+
+def own_sign_in() -> dict[str, str]:
+    """The environment without what stands in front of the sign-in this login keeps. In it the GitHub CLI acts as that sign-in."""
+    return {key: value for key, value in os.environ.items() if key not in HIDES}
 
 
 def other_sign_in(machine: str) -> str | None:
     """Another account the GitHub CLI can act as from this login: the sign-in it keeps, behind what the environment puts in front."""
-    bare = {key: value for key, value in os.environ.items() if key not in HIDES}
+    bare = own_sign_in()
     if len(bare) == len(os.environ):
         return None  # nothing hides a sign-in: the CLI already acts as the one it keeps
     try:
@@ -627,11 +660,12 @@ def read_requests(path: pathlib.Path, planner: Planner) -> list[list[Turn]]:
 class Runner:
     """Starts tools/agent.sh for one turn, keeps its output in a log, and stops it when it takes too long."""
 
-    def __init__(self, place: Place, number: int, minutes: float, shared: bool = False):
+    def __init__(self, place: Place, number: int, minutes: float, shared: bool = False, base: dict[str, str] | None = None):
         self.place = place
         self.number = number
         self.seconds = minutes * 60
         self.shared = shared  # the login is not the agents' alone, and tools/agent.sh tells each agent so
+        self.base = base  # the environment the tasks start in, when it is not this script's own
         self.children: set[subprocess.Popen] = set()
         self.lock = threading.Lock()
         self.serial = 0
@@ -653,7 +687,9 @@ class Runner:
                 stdout=out,
                 stderr=subprocess.STDOUT,
                 stdin=subprocess.DEVNULL,
-                env=os.environ | {"CLOSED_TEST_NAMES": str(self.place.names)} | ({"CLOSED_TEST_SHARED_LOGIN": "yes"} if self.shared else {}),
+                env=dict(os.environ if self.base is None else self.base)
+                | {"CLOSED_TEST_NAMES": str(self.place.names)}
+                | ({"CLOSED_TEST_SHARED_LOGIN": "yes"} if self.shared else {}),
                 start_new_session=True,
             )
             with self.lock:
@@ -729,10 +765,10 @@ def last_lines(log: pathlib.Path, count: int = 12) -> list[str]:
 # --- the system's repository on this machine -------------------------------------------
 
 
-def exists(path: str) -> dict | None:
-    """A repository as GitHub describes it, or None when GitHub has none by that name."""
+def exists(path: str, env: dict[str, str] | None = None) -> dict | None:
+    """A repository or an account as GitHub describes it, or None when GitHub shows none by that name."""
     try:
-        found = api(path)
+        found = api(path, env)
     except GitHubError as exc:
         if "404" in str(exc):
             return None
@@ -740,9 +776,9 @@ def exists(path: str) -> dict | None:
     return found if isinstance(found, dict) else None
 
 
-def standing(repo: str, machine: str) -> str | None:
+def standing(repo: str, machine: str, env: dict[str, str] | None = None) -> str | None:
     """What is wrong with how the machine account stands to a repository, or None. It has to see it as any stranger does."""
-    seen = exists(f"repos/{repo}")
+    seen = exists(f"repos/{repo}", env)
     if seen is None:
         return (
             f"GitHub shows {machine} no repository {repo}. It is private, or it has another name. "
@@ -756,6 +792,19 @@ def standing(repo: str, machine: str) -> str | None:
     if (seen.get("permissions") or {}).get("push"):
         return f"{machine} can write to {repo}, so an agent could merge there. Remove {machine} from that repository's collaborators."
     return None
+
+
+def ask_the_cli(path: pathlib.Path) -> None:
+    """In this clone, git takes its GitHub password from the GitHub CLI, and from nothing else that this login keeps.
+
+    A keychain can hold the owner's own password for github.com. Without this, a push from a login that is not the
+    agents' alone could go out as the owner. The first, empty value empties the list of helpers from every other file.
+    """
+    key = "credential.https://github.com.helper"
+    if git("config", "--local", "--get-all", key, cwd=path, ok=(0, 1)).stdout.splitlines() != ["", HELPER]:
+        git("config", "--local", "--unset-all", key, cwd=path, ok=(0, 5))
+        git("config", "--local", "--add", key, "", cwd=path)
+        git("config", "--local", "--add", key, HELPER, cwd=path)
 
 
 def prepare(place: Place, machine: str, account: int, system: str, names: list[str], plan_only: bool) -> pathlib.Path:
@@ -793,6 +842,9 @@ def prepare(place: Place, machine: str, account: int, system: str, names: list[s
         git("config", "user.name", name, cwd=path)
         git("config", "user.email", f"{account}+{machine}@users.noreply.github.com", cwd=path)
         git("fetch", "--quiet", "upstream", "main", "ledger", cwd=path, ok=(0, 1, 128))
+    if not plan_only:
+        for name in names:
+            ask_the_cli(place.clone(name, repo))
 
     reading = place.system(repo)
     if not (reading / ".git").exists():
@@ -849,6 +901,343 @@ def post_report(ideas_repo: str, machine: str, text: str) -> None:
         send("POST", f"repos/{ideas_repo}/issues", {"title": REPORT_TITLE, "body": text})
 
 
+# --- what needs a person -------------------------------------------------------------------------
+#
+# Three things in a closed test take a person: creating the machine account, handing over its
+# token, and saying yes to what is public or cannot be undone. Started at a terminal, the script
+# asks for exactly those, and does the rest of the set-up itself. Started anywhere else, it asks
+# nothing, and says what is missing.
+
+
+def at_terminal() -> bool:
+    """True when a person can be asked: this script's input and its output are both a terminal."""
+    try:
+        return sys.stdin.isatty() and sys.stdout.isatty()
+    except (AttributeError, ValueError):
+        return False
+
+
+def ask(question: str, wait: float | None = None) -> bool | None:
+    """A yes or a no from the person at the terminal. Only y or yes is a yes. None when `wait` seconds pass with no answer."""
+    sys.stdout.write(f"{question} [y/N] ")
+    sys.stdout.flush()
+    if wait is not None:
+        sys.stdout.write("\a")  # the terminal's bell: the question came up while nobody may be looking
+        sys.stdout.flush()
+        if not select.select([sys.stdin], [], [], wait)[0]:
+            say()
+            return None
+    answer = sys.stdin.readline()
+    if not answer.endswith("\n"):
+        say()  # the input ended: that is a no
+    return answer.strip().lower() in ("y", "yes")
+
+
+def restart(env: dict[str, str]) -> None:
+    """Start this script again, with the same arguments, in another environment."""
+    signal.pthread_sigmask(signal.SIG_BLOCK, HELD)
+    me = pathlib.Path(__file__).resolve()
+    os.execve(sys.executable, [sys.executable, str(me), *sys.argv[1:]], env | {"ROUND_RESTARTED": ""})
+
+
+def try_token(token: str, owner: str | None) -> tuple[dict | None, str]:
+    """Ask GitHub whose token this is, and what it may do. Returns the account, or None and what is wrong with the token."""
+    if token.startswith("github_pat_"):
+        return None, "That is a fine-grained token, and those cannot write to a repository of another account. Make a classic one, with the page above."
+    if not re.fullmatch(r"[A-Za-z0-9_]{20,255}", token):
+        return None, "That is not a token as GitHub writes them. Copy it whole, and paste it again."
+    try:  # the token goes to the GitHub CLI through the environment, never as an argument, which other programs could read
+        done = subprocess.run(["gh", "api", "-i", "user"], capture_output=True, text=True, check=False, env=own_sign_in() | {"GH_TOKEN": token}, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise GitHubError(f"gh api user could not be run: {exc.__class__.__name__}") from exc
+    head, _, body = done.stdout.replace("\r\n", "\n").partition("\n\n")
+    if done.returncode != 0:
+        if "401" in done.stderr or " 401" in head.split("\n", 1)[0]:
+            return None, "GitHub does not accept that token. Copy it whole, and paste it again."
+        raise GitHubError(f"gh api user failed: {done.stderr.strip()[:300]}")
+    try:
+        account = json.loads(body)
+    except ValueError as exc:
+        raise GitHubError("gh api -i user did not return an account") from exc
+    scopes: set[str] = set()
+    for line in head.splitlines():
+        key, _, value = line.partition(":")
+        if key.strip().lower() == "x-oauth-scopes":
+            scopes = {part.strip() for part in value.split(",") if part.strip()}
+    login = str(account.get("login") or "")
+    if account.get("type") != "User" or not SAFE.match(login) or not isinstance(account.get("id"), int):
+        return None, "That token does not belong to a user account, so it cannot be a machine account's."
+    if owner and low(login) == low(owner):
+        return None, (
+            f"That token is your own: it acts as {login}. An agent must never hold it. Delete it at https://github.com/settings/tokens, "
+            "and make one while you are signed in as the machine account."
+        )
+    if not scopes & {"public_repo", "repo"}:
+        return None, "That token cannot write to a public repository: it lacks the scope public_repo. Make one with the page above."
+    return {"login": login, "id": account["id"], "scopes": sorted(scopes)}, ""
+
+
+def keep_token(folder: pathlib.Path, token: str, login: str) -> None:
+    """Write the token as settings of the GitHub CLI, in a folder of its own that only this login can read.
+
+    Nothing that this login already keeps is touched: not its own sign-in to the CLI, and not its keychain.
+    """
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    folder.chmod(0o700)
+    for name in ("hosts.yml", "config.yml"):  # config.yml is the CLI's own note of how it last wrote hosts.yml
+        (folder / name).unlink(missing_ok=True)
+    with os.fdopen(os.open(folder / "hosts.yml", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as out:
+        out.write(f"github.com:\n    oauth_token: {token}\n    user: {login}\n    git_protocol: https\n")
+
+
+def take_token(place: Place, owner: str | None) -> dict:
+    """Ask the person for the machine account's token, try it, and keep it. Returns the account it acts as."""
+    kept = place.root / KEPT
+    say("GitHub's terms allow a person one machine account beside their own, and a person has to create it.")
+    say("  a. Open a private browser window, so that your own window stays signed in as you.")
+    say("  b. If you have no machine account yet, create one there: https://github.com/signup")
+    say("     It needs an email address that no GitHub account uses yet. Verify the address when GitHub asks.")
+    say('  c. In that private window, signed in as the machine account, go to this address, and press "Generate token" at its foot:')
+    say(f"     {TOKEN_PAGE}")
+    say("  d. Copy the token, paste it here, and press Enter. Nothing shows as you paste.")
+    say(f"The token stays on this machine, in {kept}, which only this login can read.")
+    while True:
+        token = getpass.getpass("Token (Enter alone stops): ")
+        token = re.sub(r"\x1b\[20[01]~", "", token).strip()  # some terminals put marks around what is pasted
+        if not token:
+            raise Stopped("no token was given, so the set-up stopped here. Start this again when you have one.", final=True)
+        account, wrong = try_token(token, owner)
+        if account is None:
+            say(wrong)
+            continue
+        more = [scope for scope in account["scopes"] if scope != "public_repo"]
+        if more:
+            say(f"That token can do more than the test needs: {', '.join(more)}. The agents hold it, so a narrower one is safer.")
+            if not ask("Use it all the same?"):
+                continue
+        keep_token(kept, token, account["login"])
+        try:  # every later start reads the token from that folder, so the GitHub CLI has to find it there now
+            there = api("user", own_sign_in() | {"GH_CONFIG_DIR": str(kept)})
+        except GitHubError as exc:
+            there = {"login": f"nobody ({exc})"}
+        if low(there.get("login")) != low(account["login"]):  # type: ignore[union-attr]
+            shutil.rmtree(kept, ignore_errors=True)
+            raise Stopped(
+                f"the GitHub CLI did not take the token from {kept}: there it acts as {there.get('login')}. "  # type: ignore[union-attr]
+                "Nothing was kept. The other way is in RUNBOOK.md, part 4: set GH_TOKEN in this shell, and start this again.",
+                final=True,
+            )
+        say(f"The token is kept. The agents act on GitHub as {account['login']} (id {account['id']}).")
+        return account
+
+
+def make_public(repo: str, mine: dict[str, str], wait: float | None = None) -> bool | None:
+    """Ask the owner whether a private repository becomes public, and make it so on a yes. In `mine` the GitHub CLI acts as the owner.
+
+    True: it is public now. False: the owner said no. None: nobody answered in time, or it is not a private repository of the owner's.
+    """
+    seen = exists(f"repos/{repo}", mine)
+    if seen is None or not seen.get("private") or not (seen.get("permissions") or {}).get("admin"):
+        return None
+    branches = [str(item.get("name")) for item in pages(f"repos/{repo}/branches", mine)]
+    say(f"The agents work as any stranger does, so they can work only in a public repository, and {repo} is private.")
+    say("Once it is public, anyone can read its files and their whole history, and every issue, pull request, and comment in it.")
+    say(f"It has {some(len(branches), 'branch', 'branches')}: {', '.join(branches)}.")
+    say("You can make it private again, but what was public may have been copied by then.")
+    answer = ask(f"Make {repo} public now?", wait)
+    if answer:
+        send("PATCH", f"repos/{repo}", typed={"private": "false"}, env=mine)
+        say(f"{repo} is public.")
+    return answer
+
+
+def owner_names(tools: list[str], taken: set[str], count: int) -> list[str]:
+    """`count` names for test owners, over the tools in turn: claude-a, codex-a, claude-b, and so on. A name that is taken is passed over."""
+    names: list[str] = []
+    for letter in "abcdefghijklmnopqrstuvwxyz":
+        for tool in tools:
+            if f"{tool}-{letter}" not in taken and len(names) < count:
+                names.append(f"{tool}-{letter}")
+    return names
+
+
+def roster_files(owner: dict, machine: dict, names: list[str], today: str, with_owner: bool) -> dict[str, str]:
+    """The roster files of a closed test, in the layout that part 3 of RUNBOOK.md gives."""
+    account = f"  - login: {machine['login']}\n    id: {machine['id']}\n    kind: machine\n"
+    files = {f"roster/{name}.yml": f"name: {name}\ntest: true\naccounts:\n{account}" for name in names}
+    if with_owner:
+        files[f"roster/{owner['login']}.yml"] = (
+            f"name: {owner['login']}\noperator: true\naccounts:\n  - login: {owner['login']}\n    id: {owner['id']}\n    kind: personal\n{account}agreed: {today}\n"
+        )
+    return files
+
+
+def commit(repo: str, branch: str, files: dict[str, str], message: str, mine: dict[str, str]) -> str:
+    """Add files to a branch as one commit, through GitHub itself, so that no git setting of this login takes part."""
+
+    def write(method: str, path: str, body: dict) -> dict:
+        made = json.loads(gh("api", "-X", method, path, "--input", "-", env=mine, given=json.dumps(body)))
+        if not isinstance(made, dict):
+            raise GitHubError(f"gh api {path} did not return what it made")
+        return made
+
+    tip = api(f"repos/{repo}/branches/{branch}", mine)["commit"]  # type: ignore[index]
+    blobs = [{"path": path, "mode": "100644", "type": "blob", "content": text} for path, text in sorted(files.items())]
+    tree = write("POST", f"repos/{repo}/git/trees", {"base_tree": tip["commit"]["tree"]["sha"], "tree": blobs})
+    made = write("POST", f"repos/{repo}/git/commits", {"message": message, "tree": tree["sha"], "parents": [tip["sha"]]})
+    write("PATCH", f"repos/{repo}/git/refs/heads/{branch}", {"sha": made["sha"], "force": False})
+    return str(made["sha"])
+
+
+def set_up(args: argparse.Namespace, place: Place, ideas_repo: str, mine: dict[str, str], theirs: dict[str, str] | None) -> None:
+    """With the owner at the terminal, set the closed test up, and start the rounds. Each step waits for a yes.
+
+    In `mine` the GitHub CLI acts as the owner. In `theirs` it acts as the machine account: None while this
+    login holds no token for it yet. A step that was done before is passed over, so the same command goes on
+    where an earlier run stopped. It returns only when there is nothing for it to do: the account in `mine`
+    does not own the repository, nobody answered, or the owner said no while the machine account's token is
+    already in front.
+    """
+    me = api("user", mine)
+    owner = {"login": str(me["login"]), "id": int(me["id"])}  # type: ignore[index, call-overload]
+    seen = exists(f"repos/{ideas_repo}", mine) or {}
+    if not (seen.get("permissions") or {}).get("admin"):
+        return  # not the repository's owner: this script can set nothing up, and its caller says what is missing
+    say(f"The closed test is not set up here yet, and you are at this terminal as {owner['login']}, who owns {ideas_repo}.")
+    say("This script can do the set-up with you. It asks before each step, and it changes nothing without your yes:")
+    say("  1. Run your agents in this login, beside your own files and sign-ins.")
+    say("  2. Take a token for the machine account, which you create on GitHub, and keep it on this machine.")
+    say(f"  3. Make {ideas_repo} public.")
+    say(f"  4. Try your agent tools, and write the roster: you as the operator, and {OWNERS} test owners.")
+    book = Book(place.own / "state.json")
+    answer = ask("Set the test up now?", ANSWER_WAIT if book.data["round"] else None)  # after a first round, nobody may be here
+    if answer is None:
+        return
+    if not answer and theirs is None:
+        raise Stopped("nothing was set up. RUNBOOK.md has every step, for doing them by hand.", final=True)
+    if not answer:
+        os.environ[DECLINED] = "1"
+        say("Then the script goes on as it does away from a terminal. It offers this again when you start it anew.")
+        return
+
+    say()
+    say("Step 1 of 4. Where the agents run")
+    if args.allow_other_sign_in or low(book.data.get("shared")) == low(owner["login"]):
+        say("You have agreed to run them in this login.")
+    else:
+        say("The agents start with their permission prompts off, and they read what anyone posts in a public repository.")
+        say("In this login they could reach your files, and your own GitHub sign-in. Each agent is told to keep to its work folder.")
+        say("Only that instruction holds it there. A login, a virtual machine, or a container of their own is safer.")
+        say("RUNBOOK.md, part 4, says how to make one, and this same command runs there.")
+        if not ask("Run the agents in this login?"):
+            raise Stopped("nothing was changed. Start this same command in the place that you make for the agents.", final=True)
+        book.data["shared"] = owner["login"]
+        book.save()
+
+    say()
+    say("Step 2 of 4. The machine account and its token")
+    found = None
+    if theirs is None:
+        theirs = own_sign_in() | {"GH_CONFIG_DIR": str(place.root / KEPT)}
+        if (place.root / KEPT / "hosts.yml").is_file():
+            try:
+                found = api("user", theirs)
+            except GitHubError:
+                say("GitHub no longer accepts the token that is kept here. It may have run out.")
+    else:
+        found = api("user", theirs)
+    if isinstance(found, dict) and low(found.get("login")) != low(owner["login"]):
+        say(f"This login holds the token already. The agents act on GitHub as {found['login']} (id {found['id']}).")
+    else:
+        found = take_token(place, owner["login"])
+    machine = {"login": str(found["login"]), "id": int(found["id"])}
+    if exists(f"users/{machine['login']}", mine) is None:
+        say(f"Warning: GitHub does not show {machine['login']} to other accounts. It hides some new accounts, and nobody then sees what they post.")
+        say("If the account's own page shows a notice, GitHub Support can lift it: https://support.github.com/contact")
+
+    say()
+    say("Step 3 of 4. A public ideas repository")
+    made = False
+    if seen.get("private"):
+        made = bool(make_public(ideas_repo, mine))
+        if not made:
+            raise Stopped(f"{ideas_repo} stays private, so the agents cannot work yet. Start this again when you want to go on.", final=True)
+    else:
+        say(f"{ideas_repo} is public already.")
+    trouble = standing(ideas_repo, machine["login"], theirs)
+    for pause in (2, 4, 8) if made else ():  # what one account changed can take a moment to show to another
+        if trouble is None:
+            break
+        time.sleep(pause)
+        trouble = standing(ideas_repo, machine["login"], theirs)
+    if trouble:
+        raise Stopped(trouble, final=True)
+
+    say()
+    say("Step 4 of 4. Your agent tools, and the roster")
+    if git("pull", "--quiet", "--ff-only", cwd=place.ideas, ok=(0, 1, 128)).returncode != 0:
+        # What this checkout holds decides what is written, so an old copy of the roster will not do.
+        raise Stopped(f"this checkout could not be updated from {ideas_repo}, so the roster cannot be read. Mend that, and start this again.", final=True)
+    roster = read_roster(place.ideas / "roster")
+    names = [entry["name"] for entry in roster if entry["test"] and any(machine["id"] == a.get("id") for a in entry["accounts"])]
+    mine_there = [entry for entry in roster if not entry["test"] and any(owner["id"] == a.get("id") for a in entry["accounts"])]
+    if mine_there and not any(machine["id"] == a.get("id") for a in mine_there[0]["accounts"]):
+        raise Stopped(
+            f"roster/{mine_there[0]['name']}.yml is yours, and it does not name {machine['login']} as your machine account. "
+            "Add the account to that file as roster/README.md shows, push it, and start this again.",
+            final=True,
+        )
+    new: list[str] = []
+    if not names:
+        here = [tool for tool in TOOLS if shutil.which(tool)]
+        if not here:
+            raise Stopped(
+                f"this login's PATH leads to none of the agent tools: {', '.join(TOOLS)}. Install one, sign it in to its own provider, and start this again.",
+                final=True,
+            )
+        taken = {low(path.stem) for path in (place.ideas / "roster").glob("*.yml")} | {low(owner["login"]), low(machine["login"])}
+        first = {tool: owner_names([tool], taken, 1)[0] for tool in here}
+        say(f"Each tool now runs one small task, to show that it can use {machine['login']}. That takes a minute or two.")
+        write_names(place, machine["login"], ideas_repo, None)
+        runner = Runner(place, 0, CHECK_MINUTES, shared=True, base=theirs)
+        seated: list[str] = list(first.values())
+        check_tools(argparse.Namespace(check=True), book, runner, seated, {}, machine["id"], [])
+        good = [tool for tool in here if first[tool] in seated]
+        if not good:
+            raise Stopped("no agent tool here could use the machine account. Mend one, as the lines above say, and start this again.", final=True)
+        say(f"These tools can use {machine['login']}: {', '.join(good)}.")
+        new = owner_names(good, taken, OWNERS)
+    if not new and mine_there:
+        say(f"The roster names you, and {some(len(names), 'test owner')} for {machine['login']}, already.")
+    else:
+        today = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
+        branch = str(seen.get("default_branch") or "main")
+        files = roster_files(owner, machine, new, today, with_owner=not mine_there)
+        say(f"This would add {some(len(files), 'file')} to {ideas_repo}, as one commit to {branch} in your name:")
+        if not mine_there:
+            say(f"  roster/{owner['login']}.yml: you, as the operator, with {machine['login']} as your machine account")
+        if new:
+            say(f"  one file for each test owner: {', '.join(new)}")
+        if not mine_there:
+            say(f"Your file carries today's date, {today}, as your standing agreement to rule 16 of RULES.md.")
+            say("You then answer for every change the test owners open, and each one is contributed under the licence of its system.")
+        if not ask("Write the roster?"):
+            raise Stopped("the roster was not written, so no agent has a turn yet. Start this again when you want to go on.", final=True)
+        sha = commit(ideas_repo, branch, files, "Add the operator and the test owners", mine)
+        say(f"The roster is written: commit {sha[:7]}.")
+        for pause in (0, 2, 4, 8):  # the rounds read the roster from this checkout, so they start once it holds the commit
+            time.sleep(pause)
+            git("pull", "--quiet", "--ff-only", cwd=place.ideas, ok=(0, 1, 128))
+            if all((place.ideas / name).is_file() for name in files):
+                break
+
+    say()
+    say(f"The set-up is done. The rounds start now, as {machine['login']}. Stop them with Ctrl-C.")
+    say("The same command starts them again, and it asks nothing more.")
+    say()
+    restart(theirs)
+
+
 # --- one round -------------------------------------------------------------------------------
 
 
@@ -856,10 +1245,28 @@ def one_round(args: argparse.Namespace, place: Place) -> int:
     for program in ("git", "gh", "sh", "make"):
         if shutil.which(program) is None:
             raise Stopped(f"{program} is not installed on this machine, or this login's PATH does not lead to it")
+    asking = at_terminal() and not args.plan  # a person is here, and can be asked
     try:
         me = api("user")
     except GitHubError as exc:
-        raise Stopped("the GitHub CLI is not signed in on this machine. RUNBOOK.md, part 4, says how.") from exc
+        if not any(sign in str(exc) for sign in ("401", "auth login")):
+            raise  # GitHub did not answer: that says nothing about who is signed in
+        kept = place.root / KEPT
+        ours = os.environ.get("GH_CONFIG_DIR") == str(kept)
+        if ours:
+            lost = f"GitHub no longer accepts the machine account's token that is kept in {kept}. It may have run out."
+            if not asking:
+                raise Stopped(f"{lost} Start this at a terminal, and it asks for a new one.") from exc
+            say(lost)
+        elif not asking:
+            raise Stopped("the GitHub CLI is not signed in on this machine. RUNBOOK.md, part 4, says how.") from exc
+        else:
+            held = [name for name in TOKENS if os.environ.get(name)]
+            say(f"GitHub does not accept the token in {held[0]}." if held else "The GitHub CLI is not signed in here.")
+            say("If this login is your own, stop with Ctrl-C, sign in as yourself with `gh auth login`, and start this again.")
+            say("The script then sets the closed test up with you. If this login is for the agents alone, go on.")
+        take_token(place, other_sign_in(""))
+        restart(own_sign_in() | {"GH_CONFIG_DIR": str(kept)})
     machine, account = str(me["login"]), int(me["id"])  # type: ignore[index, call-overload]
 
     me = pathlib.Path(__file__).resolve()
@@ -880,27 +1287,39 @@ def one_round(args: argparse.Namespace, place: Place) -> int:
     roster = read_roster(place.ideas / "roster")
     personal = any(account == a.get("id") and a.get("kind") == "personal" for entry in roster if not entry["test"] for a in entry["accounts"])
     if personal or low(machine) == low(ideas_repo.split("/")[0]):
+        kept = place.root / KEPT
+        if (kept / "hosts.yml").is_file() and os.environ.get("GH_CONFIG_DIR") != str(kept):
+            # This shell puts a token of the owner's in front. The set-up kept the machine account's, and the rounds use that one.
+            restart(own_sign_in() | {"GH_CONFIG_DIR": str(kept)})
+        if asking:
+            set_up(args, place, ideas_repo, dict(os.environ), None)  # it ends by starting this script again, as the machine account
         raise Stopped(
             f"the GitHub CLI here acts as {machine}, an owner's own account. Agents never run where you are signed in as yourself. "
-            "Stop this, set GH_TOKEN to the machine account's token, and start it again. RUNBOOK.md, part 4, says how."
+            "Start this at a terminal, with nothing piped, and it sets the test up with you: it asks before each step. "
+            "Or set GH_TOKEN to the machine account's token yourself, as RUNBOOK.md, part 4, says."
         )
     other = other_sign_in(machine)
-    if other and not args.allow_other_sign_in:
+    book = Book(place.own / "state.json")
+    agreed = args.allow_other_sign_in or (other is not None and low(book.data.get("shared")) == low(other))
+    names = [entry["name"] for entry in roster if entry["test"] and any(account == a.get("id") for a in entry["accounts"])]
+    here = [tool for tool in TOOLS if shutil.which(tool)]
+    trouble = standing(ideas_repo, machine)
+    if other and asking and not os.environ.get(DECLINED) and (not agreed or not names or trouble):
+        # The owner may be the one at this terminal, with the machine account's token in front of their own sign-in.
+        set_up(args, place, ideas_repo, own_sign_in(), dict(os.environ))  # it returns only when `other` does not own the repository
+    if other and not agreed:
         raise Stopped(
             f"this login also holds a GitHub sign-in as {other}. The agents start with their permission prompts off, and they read "
             "what anyone posts in a public repository, so they could come to act as that account. Run this under a user account, "
             "a virtual machine, or a container that holds only the machine account's token. RUNBOOK.md, part 4, says why. "
             "To go on here all the same, add --allow-other-sign-in."
         )
-    names = [entry["name"] for entry in roster if entry["test"] and any(account == a.get("id") for a in entry["accounts"])]
-    here = [tool for tool in TOOLS if shutil.which(tool)]
-    trouble = standing(ideas_repo, machine)
 
-    book = Book(place.own / "state.json")
     number = book.data["round"] + 1
     say(f"Round {number}, as {machine}, for {ideas_repo}.")
     if other:
-        say(f"Warning: the agents can reach the GitHub sign-in of {other} on this login, because of --allow-other-sign-in.")
+        why = "because of --allow-other-sign-in" if args.allow_other_sign_in else "as you agreed when you set the test up"
+        say(f"Warning: the agents can reach the GitHub sign-in of {other} on this login, {why}.")
         say("Each agent is told so: it is to keep to its work folder, and to read another test owner's change without running it.")
     if not names:
         say("The roster does not name this account yet. Send this line to the operator:")
@@ -916,6 +1335,12 @@ def one_round(args: argparse.Namespace, place: Place) -> int:
 
     system = current_system((place.ideas / "README.md").read_text(encoding="utf-8"))
     trouble = standing(system, machine) if system else None
+    if trouble and system and other and asking:
+        answer = make_public(system, own_sign_in(), ANSWER_WAIT)  # the owner may be at this terminal, and can say yes here
+        if answer:
+            trouble = standing(system, machine)
+        elif answer is False:
+            raise Stopped(f"{system} stays private, so the agents cannot work in it. Start this again when you want to go on.", NOT_READY, final=True)
     if trouble:
         raise Stopped(trouble, NOT_READY)
     write_names(place, machine, ideas_repo, system)
@@ -930,7 +1355,8 @@ def one_round(args: argparse.Namespace, place: Place) -> int:
         else:
             seated.append(name)
 
-    runner = Runner(place, number, args.timeout, shared=bool(other))
+    # The agents are told when the login is not theirs alone: it keeps another sign-in, or its owner said so at the set-up.
+    runner = Runner(place, number, args.timeout, shared=bool(other or book.data.get("shared")))
     lines: list[str] = []
 
     def done(turn: Turn, result: dict) -> None:
@@ -1061,12 +1487,16 @@ def main(argv: list[str]) -> int:
     except OSError:
         print(f"round.py: another round is running in {place.root}.", file=sys.stderr)
         return 2
+    if (place.root / KEPT / "hosts.yml").is_file() and not any(os.environ.get(name) for name in HIDES):
+        os.environ["GH_CONFIG_DIR"] = str(place.root / KEPT)  # the machine account's token, which the set-up took and kept there
     try:
         signal.pthread_sigmask(signal.SIG_UNBLOCK, HELD)  # held back while the script started again: a stop that came then counts now
         code = one_round(args, place)
     except Stopped as exc:
         print(f"round.py: {exc}", file=sys.stderr)
         code = exc.code
+        if exc.final:
+            return code  # a person said no, or has something to mend: asking again every few minutes would help nobody
     except GitHubError as exc:
         print(f"round.py: {exc}", file=sys.stderr)
         code = 1

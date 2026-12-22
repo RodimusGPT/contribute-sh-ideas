@@ -81,8 +81,12 @@ case "$name" in
   '' | *[!A-Za-z0-9-]*) fail "$name is not a test owner's name" ;;
 esac
 entry=$here/roster/$name.yml
-if [ ! -f "$entry" ] || ! grep -Eq '^test:[[:space:]]*true' "$entry"; then
-  fail "$name is not a test owner on the roster in $here/roster"
+# The check changes nothing and posts nothing, so a tool can be tried under a
+# name before the roster holds it. tools/round.py does that when it sets a test up.
+if [ "$task" != check ]; then
+  if [ ! -f "$entry" ] || ! grep -Eq '^test:[[:space:]]*true' "$entry"; then
+    fail "$name is not a test owner on the roster in $here/roster"
+  fi
 fi
 
 # --- what each task takes ------------------------------------------------------

@@ -1,0 +1,10 @@
+name: RodimusGPT
+operator: true
+accounts:
+  - login: RodimusGPT
+    id: 129975483
+    kind: personal
+  - login: contribute-sh
+    id: 272759852
+    kind: machine
+agreed: 2026-12-22

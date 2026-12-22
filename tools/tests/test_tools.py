@@ -1059,6 +1059,15 @@ def test_agent_starts_the_tool_its_name_picks(room, name, tool, options):
     assert "4. Run: make check ISSUE=7" in lines
 
 
+def test_an_agent_starts_where_no_pager_editor_or_prompt_waits_for_a_person(room, tmp_path):
+    room.clone("opencode-a")
+    (tmp_path / "stubs" / "opencode").write_text('#!/bin/sh\nenv >> "$STUB_LOG"\n')
+    assert room.run("opencode-a", "build", "7").returncode == 0
+    given = room.started().splitlines()
+    for line in ("GIT_PAGER=cat", "PAGER=cat", "GH_PAGER=cat", "GIT_EDITOR=true", "GIT_TERMINAL_PROMPT=0", "GH_PROMPT_DISABLED=1"):
+        assert line in given, line
+
+
 def test_agent_without_a_clone_runs_in_its_own_folder(room):
     done = room.run("claude-a", "back")
     assert done.returncode == 0, done.stderr

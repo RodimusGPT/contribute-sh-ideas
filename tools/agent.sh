@@ -392,4 +392,6 @@ start_tool() {
   esac
 }
 
+# Nobody is there to leave a pager, close an editor, or answer a prompt, and a command that waits for one hangs.
+export GIT_PAGER=cat PAGER=cat GH_PAGER=cat GIT_EDITOR=true GIT_TERMINAL_PROMPT=0 GH_PROMPT_DISABLED=1
 start_tool

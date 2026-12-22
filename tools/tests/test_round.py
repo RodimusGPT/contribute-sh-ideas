@@ -693,6 +693,7 @@ note=$(
   for word in "$@"; do printf 'arg=%s\\n' "$word"; done
 )
 printf '%s\\n' "$note" >> "$STUB_LOG"  # in one piece, because two tools can be started at the same moment
+if [ "$(grep -c "^tool=$tool\\$" "$STUB_LOG")" -le "${STUB_MUTE:-0}" ]; then sleep 33; fi
 eval "answer=\\${STUB_ANSWER_$tool-900}"
 echo "$answer"
 if [ -n "${STUB_SLEEP:-}" ]; then sleep "$STUB_SLEEP"; fi
@@ -1273,6 +1274,34 @@ def test_a_task_that_takes_too_long_is_stopped_and_one_that_fails_shows_the_end_
     assert "The end of round/logs/0003-01-claude-a-back.log:" in done.stdout and "      the model is not reachable" in done.stdout
     assert machine.book()["failed"] == {"back:claude-a:1,2": 2}
     assert "Note: claude-a's task to back did not run to its end 2 times, and is not started again: its logs say why." in machine.round("--no-report").stdout
+
+
+def test_an_opencode_that_prints_nothing_is_started_again(machine, monkeypatch):
+    machine.enrol(["opencode-a"])
+    machine.round("--no-report")
+    machine.world["get"]["repos/opal/contribute-sh-ideas/issues?state=open&labels=idea"] = [IDEA_1, IDEA_1 | {"number": 2}]
+    machine.world["get"]["repos/opal/contribute-sh-ideas/issues/2/comments"] = []
+    machine.save()
+    script = machine.ideas / "tools" / "round.py"
+    text = script.read_text()
+    assert text.count('QUIET = {"opencode": 180}') == 1
+    script.write_text(text.replace('QUIET = {"opencode": 180}', 'QUIET = {"opencode": 1}'))
+    machine.log.write_text("")
+    monkeypatch.setenv("STUB_MUTE", "2")
+    done = machine.round("--no-report")
+    assert "opencode-a: back ended after 2 s, at start 3: the earlier ones printed nothing" in done.stdout, done.stdout + done.stderr
+    assert len(machine.started()) == 3
+    log = (machine.root / "round" / "logs" / "0002-01-opencode-a-back.log").read_text()
+    assert log.count("$ sh tools/agent.sh opencode-a back\n\n") == 3 and log.endswith("\n900\n")
+
+    machine.world["get"]["repos/opal/contribute-sh-ideas/issues?state=open&labels=idea"] += [IDEA_1 | {"number": 3}]
+    machine.world["get"]["repos/opal/contribute-sh-ideas/issues/3/comments"] = []
+    machine.save()
+    monkeypatch.setenv("STUB_MUTE", "9")
+    done = machine.round("--no-report")
+    assert "opencode-a: back stopped after 3 s: it was started 3 times and printed nothing" in done.stdout
+    assert machine.book()["failed"] == {"back:opencode-a:1,2,3": 1} and len(machine.started()) == 3
+    assert subprocess.run(["pgrep", "-f", "sleep 33"], capture_output=True, check=False).stdout == b""  # nothing is left running
 
 
 def test_two_rounds_do_not_run_at_once(machine):

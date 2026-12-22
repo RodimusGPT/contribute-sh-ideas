@@ -102,6 +102,8 @@ CLOSING = "`tools/round.py` rewrites this text in each round. It is a report, an
 AHEAD = 2  # a new issue is asked for while fewer than this many wait to be built
 MOST_OPEN = 6  # and never while this many are open
 TRIES = 2  # how often a task that did not run to its end is started again
+QUIET = {"opencode": 180}  # a tool that prints as it works, and the seconds it has for its first line: its start can hang for good (github.com/anomalyco/opencode/issues/38723)
+MOST_STARTS = 3  # how often one that printed nothing is started for the same task
 MOST_FIXES = 6  # how often one pull request is sent back to its builder, over all its commits
 MOST_READINGS = 6  # how often one issue is read for a ready mark, over all its texts
 MOST_REVISIONS = 4  # how often one issue goes back to its writer
@@ -702,11 +704,23 @@ class Runner:
         self.place.logs.mkdir(parents=True, exist_ok=True)
         tail = re.sub(r"[^A-Za-z0-9]+", "-", turn.title()).strip("-")
         log = self.place.logs / f"{self.number:04d}-{serial:02d}-{turn.name}-{tail}.log"
+        log.write_text("", encoding="utf-8")
         command = ["sh", str(self.place.ideas / "tools" / "agent.sh"), turn.name, turn.task, *turn.args]
-        started = time.monotonic()
-        with log.open("w", encoding="utf-8") as out:
+        quiet = QUIET.get(low(turn.name).split("-", 1)[0], 0)
+        started, silent = time.monotonic(), 0
+        while True:
+            code, spoke = self.start(command, log, quiet)
+            silent += not spoke
+            if spoke or silent == MOST_STARTS:
+                return {"code": code, "seconds": time.monotonic() - started, "log": log, "silent": silent}
+
+    def start(self, command: list[str], log: pathlib.Path, quiet: float) -> tuple[int | None, bool]:
+        """Start the command once. Returns its exit code, or None when it was stopped, and whether it had printed anything by the time it had to."""
+        quiet = quiet if quiet < self.seconds else 0
+        with log.open("a", encoding="utf-8") as out:
             out.write(f"$ sh tools/agent.sh {shlex.join(command[2:])}\n\n")
             out.flush()
+            empty = log.stat().st_size
             child = subprocess.Popen(
                 command,
                 stdout=out,
@@ -720,17 +734,23 @@ class Runner:
             with self.lock:
                 self.children.add(child)
             try:
-                code: int | None = child.wait(timeout=self.seconds)
+                if quiet:
+                    try:
+                        return child.wait(timeout=quiet), True
+                    except subprocess.TimeoutExpired:
+                        if log.stat().st_size == empty:
+                            self.end(child)
+                            return None, False
+                return child.wait(timeout=self.seconds - quiet), True
             except subprocess.TimeoutExpired:
                 self.end(child)
-                code = None
+                return None, True
             except BaseException:
                 self.end(child)  # the round is being stopped, and its task goes with it
                 raise
             finally:
                 with self.lock:
                     self.children.discard(child)
-        return {"code": code, "seconds": time.monotonic() - started, "log": log}
 
     def end(self, child: subprocess.Popen) -> None:
         """Stop one task and everything it started."""
@@ -773,11 +793,14 @@ class Runner:
 
 
 def outcome(result: dict) -> str:
+    if result["silent"] == MOST_STARTS:
+        return f"stopped after {lasted(result['seconds'])}: it was started {MOST_STARTS} times and printed nothing"
+    again = f", at start {result['silent'] + 1}: the earlier ones printed nothing" if result["silent"] else ""
     if result["code"] is None:
-        return f"stopped after {lasted(result['seconds'])}, because it took too long"
+        return f"stopped after {lasted(result['seconds'])}, because it took too long{again}"
     if result["code"] != 0:
-        return f"failed with exit code {result['code']} after {lasted(result['seconds'])}"
-    return f"ended after {lasted(result['seconds'])}"
+        return f"failed with exit code {result['code']} after {lasted(result['seconds'])}{again}"
+    return f"ended after {lasted(result['seconds'])}{again}"
 
 
 def last_lines(log: pathlib.Path, count: int = 12) -> list[str]:

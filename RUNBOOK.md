@@ -109,6 +109,8 @@ Four options help:
 
 Each task's output goes to a log in `~/closed-test/round/logs`. The script keeps one issue of its own in the ideas repository, named "Closed test: the agents' machine". It says what a round runs, and then how each task ended, so you can follow from your desk.
 
+OpenCode's start [can hang for good](https://github.com/anomalyco/opencode/issues/38723), with nothing printed. When it has printed nothing for three minutes, the script starts it again, up to three times for one task.
+
 A machine that sleeps runs no rounds. On a Mac, [`caffeinate -i`](https://www.unix.com/man-page/mojave/8/caffeinate) in front of the command keeps an idle machine awake for as long as it runs.
 
 For a task of your own, add a line to `closed-test/requests.txt` in the ideas repository, and push. A line holds an ID, a test owner, and a task of `tools/agent.sh`:

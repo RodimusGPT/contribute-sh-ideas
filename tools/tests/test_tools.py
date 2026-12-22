@@ -685,6 +685,30 @@ def test_recommit_by_test_owners(world):
     assert "They are the team" in text
 
 
+def test_no_idea_can_be_picked_while_a_system_is_being_built(world):
+    five_owners(world)
+    four = [reaction(owner) for owner in OWNERS[:4]]
+    world.add(issue(1, labels=("idea", "ready", "picked")), reactions=four)
+    world.add(issue(2, labels=("idea", "ready")), reactions=four)
+    result, roster = world.count()
+    assert board.pick(result.ideas) is None
+    text = board.render_board(result, roster, board.fetched_at(world.data))
+    assert "**Pick:** no idea can be picked now. #1 is picked, and one system is built at a time (rule 5.1)." in text
+    # Too few recommitted: the operator passes over #1, and the data may be from before its label went.
+    assert board.pick(result.ideas, frozenset({1})).number == 2
+
+
+def test_an_idea_whose_system_has_ended_leaves_the_board(world):
+    five_owners(world)
+    for number in (1, 2, 3):
+        world.add(issue(number, labels=("idea", "ready")), reactions=[reaction(o, at=f"2026-12-0{number}T00:00:00Z") for o in OWNERS])
+    for number, label in ((4, "released"), (5, "stopped")):
+        world.add(issue(number, labels=("idea", "ready", label)), reactions=[reaction(o, at=f"2026-12-0{number}T00:00:00Z") for o in OWNERS])
+    result, _ = world.count()
+    assert {i.number: len(i.backers) for i in result.ideas} == {1: 5, 2: 5, 3: 5}  # the newer backings of #4 and #5 use up nobody's three
+    assert board.pick(result.ideas).number == 1
+
+
 # --- output ------------------------------------------------------------------
 
 def test_board_output(world):

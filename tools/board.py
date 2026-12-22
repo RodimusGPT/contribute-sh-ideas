@@ -7,6 +7,8 @@ Usage:
   python3 tools/board.py answers  < issue-body.md
 
 `board` prints the ideas ranked by backers and says which one can be picked.
+  While an idea is labelled `picked`, no other can be. One labelled `released` or
+  `stopped` is left out, and its backings use up nobody's three.
   --sit-out names owners whose backings do not count in this pick (rule 5.6).
   --skip names ideas whose backers did not recommit in this pick (rule 5.5).
 `recommit` says which backers of a picked idea have recommitted, and by when they must.
@@ -46,6 +48,7 @@ BACKINGS_PER_OWNER = 3
 MIN_BACKERS = 4
 MAX_OPEN_IDEAS = 2
 RECOMMIT_DAYS = 7
+ENDED = {"released", "stopped"}  # the labels of an idea that has had its system
 NO_RESPONSE = "_No response_"
 
 
@@ -140,7 +143,7 @@ def load_ideas(data: pathlib.Path) -> list[Idea]:
         if "pull_request" in issue or issue.get("state", "open") != "open":
             continue
         labels = {label["name"] for label in issue.get("labels", [])}
-        if "idea" not in labels:
+        if "idea" not in labels or labels & ENDED:
             continue
         ideas.append(Idea(
             number=issue["number"],
@@ -247,11 +250,18 @@ def count(data: pathlib.Path, roster: roster_mod.Roster, sit_out: set[str] = fro
     return Count(ideas, notes)
 
 
+def being_built(ideas: list[Idea], skip: frozenset[int] = frozenset()) -> Idea | None:
+    """The idea that is picked now. One in `skip` was passed over since."""
+    return next((idea for idea in ideas if "picked" in idea.labels and idea.number not in skip), None)
+
+
 def pick(ideas: list[Idea], skip: frozenset[int] = frozenset()) -> Idea | None:
     """The idea rule 5.2 picks: ready, complete, most backers, at least four, the older one on a tie.
 
     `skip` holds the ideas already picked in this round whose backers did not recommit (rule 5.5).
     """
+    if being_built(ideas, skip):  # rule 5.1
+        return None
     for idea in ideas:  # already ranked by backers, then age
         if idea.number in skip:
             continue
@@ -283,8 +293,10 @@ def render_board(result: Count, roster: roster_mod.Roster, fetched: dt.datetime,
             title = f"#{idea.number} {_cell(idea.title)}" + (" (seed)" if idea.seed else "")
             lines.append(f"| {rank} | {title} | {_cell(backers)} | {idea.hearts} | {'yes' if idea.ready else 'no'} | {_cell(idea.proposer)} |")
         lines.append("")
-    chosen = pick(result.ideas, skip)
-    if chosen:
+    current, chosen = being_built(result.ideas, skip), pick(result.ideas, skip)
+    if current:
+        lines.append(f"**Pick:** no idea can be picked now. #{current.number} is picked, and one system is built at a time (rule 5.1).")
+    elif chosen:
         lines.append(f"**Pick:** #{chosen.number} can be picked. It is ready and has {len(chosen.backers)} backers.")
     else:
         lines.append(f"**Pick:** no idea can be picked yet. An idea needs the `ready` label, all three answers, and at least {MIN_BACKERS} backers.")

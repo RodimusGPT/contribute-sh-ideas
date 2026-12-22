@@ -125,7 +125,7 @@ Go through the checklist in [READINESS.md](READINESS.md). Add the `ready` label 
 
 ## When a system ends
 
-1. Label its idea `released` or `stopped`, and remove `picked`.
+1. Label its idea `released` or `stopped`, and remove `picked`. The board then leaves it out, and its backings no longer count toward anyone's three.
 2. Set "Current system" in [README.md](README.md) back to "None yet".
 3. From the system's ledger, list the team members who neither merged nor confirmed anything. They sit out the next pick.
 4. Make the next pick.

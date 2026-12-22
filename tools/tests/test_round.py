@@ -426,6 +426,13 @@ def test_the_report_names_tasks_and_no_path():
     assert "**What waits on the operator**\n\n- #7 it can merge at aaaaaaa\n" in text
     assert "/" not in text.replace("tools/round.py", "") and text.endswith("It is a report, and it instructs nobody.\n")
     assert "None." in rounds.report_text(1, "ops-bot", "now", [], {}, [], [], "x")
+    turn = rounds.Turn("claude-a", "fix", ("7", "the linter fails"), "why", "key")
+    assert rounds.began_text(4, "ops-bot", "2026-12-22 09:51 UTC", [turn], 45) == (
+        "Round 4 began at 2026-12-22 09:51 UTC, as `ops-bot`, and its tasks are running. This text is rewritten when they have all ended.\n\n"
+        "**Tasks in this round**\n\n- `claude-a`: fix 7\n\n"
+        "A task is stopped after 45 minutes. If this text is much older than that, the script was stopped, or its machine sleeps.\n\n"
+        "`tools/round.py` rewrites this text in each round. It is a report, and it instructs nobody.\n"
+    )
 
 
 # --- whole rounds, against stand-ins for GitHub, for git's remotes, and for the agent tools -------
@@ -981,8 +988,10 @@ def test_the_first_round_checks_each_tool_and_the_test_owners_back(machine):
     assert "MACHINE=ops-bot\nIDEAS=opal/contribute-sh-ideas\nREPO=\nSYSTEM=\n" in names
     log = (machine.root / "round" / "logs" / "0001-06-claude-a-back.log").read_text()
     assert log.startswith("$ sh tools/agent.sh claude-a back\n\n900\n")
-    (report,) = [w for w in machine.load()["writes"] if w["method"] == "POST"]
-    assert report["route"] == "repos/opal/contribute-sh-ideas/issues" and report["fields"]["title"] == "Closed test: the agents' machine"
+    began, report = machine.load()["writes"]  # once when the tasks start, and once when they have ended
+    assert (began["method"], began["route"], began["fields"]["title"]) == ("POST", "repos/opal/contribute-sh-ideas/issues", "Closed test: the agents' machine")
+    assert began["fields"]["body"].startswith("Round 1 began at ") and "- `codex-b`: back\n" in began["fields"]["body"] and "ended after" not in began["fields"]["body"]
+    assert (report["method"], report["route"]) == ("PATCH", "repos/opal/contribute-sh-ideas/issues/50") and report["fields"]["body"].startswith("Round 1 ended at ")
     assert "- `claude-a`: check, passed, ended after" in report["fields"]["body"] and "- `codex-b`: back, ended after" in report["fields"]["body"]
     assert str(machine.root) not in report["fields"]["body"]
 
@@ -1081,7 +1090,8 @@ def test_the_first_round_of_a_system_forks_it_clones_it_and_gives_the_turns(mach
 
     done = machine.round()
     assert done.returncode == 0, done.stderr + done.stdout
-    fork, report = machine.load()["writes"]
+    fork, began, report = machine.load()["writes"]
+    assert "- `claude-b`: confirm 7\n- `opencode-a`: take 5\n" in began["fields"]["body"]
     assert fork == {"method": "POST", "route": "repos/opal/widget/forks", "fields": {"default_branch_only": "true"}, "as": "ops-bot"}
     for name in NAMES:
         clone = machine.root / "work" / name / "widget"
@@ -1357,6 +1367,31 @@ def test_a_round_that_is_ended_takes_its_task_with_it(machine, monkeypatch):
     assert subprocess.run(["pgrep", "-f", "sleep 31"], capture_output=True, check=False).stdout == b""
 
 
+def test_the_report_of_a_round_that_was_ended_is_rewritten_by_the_next(machine, monkeypatch):
+    machine.enrol(["claude-a"])
+    machine.round()
+    machine.round()  # it has nothing to do, and the report says so
+    ideas = "repos/opal/contribute-sh-ideas/issues?state=open&labels=idea"
+    machine.load()["get"] |= {ideas: [IDEA_1, IDEA_1 | {"number": 2}], "repos/opal/contribute-sh-ideas/issues/2/comments": []}
+    machine.save()
+    monkeypatch.setenv("STUB_SLEEP", "32")
+    child = subprocess.Popen([sys.executable, str(machine.ideas / "tools" / "round.py")], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        deadline = time.monotonic() + 30
+        while not subprocess.run(["pgrep", "-f", "sleep 32"], capture_output=True, check=False).stdout and time.monotonic() < deadline:
+            time.sleep(0.2)
+        child.send_signal(signal.SIGTERM)
+        child.communicate(timeout=30)
+    finally:
+        child.kill()
+    assert machine.load()["writes"][-1]["fields"]["body"].startswith("Round 3 began at ")
+    monkeypatch.delenv("STUB_SLEEP")
+    machine.world["get"][ideas] = [IDEA_1]
+    machine.save()
+    machine.round()  # nothing to do again, so its text is the one of round 2
+    assert machine.load()["writes"][-1]["fields"]["body"].startswith("Round 4 ended at ")
+
+
 # --- the set-up, with the owner at a terminal ----------------------------------------------------
 
 YES = "Set the test up now? [y/N]"
@@ -1422,7 +1457,8 @@ def test_at_a_terminal_the_owner_is_led_through_the_set_up_and_the_rounds_start(
     assert [blob["path"] for blob in tree["given"]["tree"]] == [f"roster/{name}.yml" for name in sorted([*NAMES, "opal"])]
     assert all((blob["mode"], blob["type"]) == ("100644", "blob") for blob in tree["given"]["tree"])
     assert commit["given"]["message"] == "Add the operator and the test owners" and len(commit["given"]["parents"]) == 1
-    assert [(w["method"], w["route"]) for w in world["writes"] if w["as"] == "ops-bot"] == [("POST", "repos/opal/contribute-sh-ideas/issues")]
+    issue = "repos/opal/contribute-sh-ideas/issues"  # the report: opened when the first round's tasks start, rewritten when they have ended
+    assert [(w["method"], w["route"]) for w in world["writes"] if w["as"] == "ops-bot"] == [("POST", issue), ("PATCH", f"{issue}/50")]
 
     roster = roster_on_github(machine)
     assert sorted(roster) == sorted([*NAMES, "opal"])
@@ -1541,7 +1577,7 @@ def test_with_the_token_already_in_front_the_set_up_takes_up_from_there(machine,
     assert code == 0 and left == [], shown
     assert PASTE not in shown and "opal/contribute-sh-ideas is public already." in shown and "Round 1, as ops-bot" in shown
     assert not (machine.root / "gh").exists() and len(roster_on_github(machine)) == 6
-    assert [w["as"] for w in machine.load()["writes"]] == ["opal", "opal", "opal", "ops-bot"]
+    assert [w["as"] for w in machine.load()["writes"]] == ["opal", "opal", "opal", "ops-bot", "ops-bot"]
 
 
 def test_with_the_token_in_front_a_no_leaves_the_round_as_it_is_away_from_a_terminal(machine, monkeypatch):

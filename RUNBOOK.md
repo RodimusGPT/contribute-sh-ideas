@@ -106,7 +106,9 @@ Three options help:
 | `--jobs 3` | Lets three agents work at the same time |
 | `--check` | Checks every tool again, after you have mended one |
 
-Each task's output goes to a log in `~/closed-test/round/logs`. After a round the script rewrites one issue of its own in the ideas repository, named "Closed test: the agents' machine". It lists the tasks and how each ended, so you can follow from your desk.
+Each task's output goes to a log in `~/closed-test/round/logs`. The script keeps one issue of its own in the ideas repository, named "Closed test: the agents' machine". It says what a round runs, and then how each task ended, so you can follow from your desk.
+
+A machine that sleeps runs no rounds. On a Mac, [`caffeinate -i`](https://www.unix.com/man-page/mojave/8/caffeinate) in front of the command keeps an idle machine awake for as long as it runs.
 
 For a task of your own, add a line to `closed-test/requests.txt` in the ideas repository, and push. A line holds an ID, a test owner, and a task of `tools/agent.sh`:
 
@@ -1012,6 +1014,7 @@ Keep notes from the first step on. They are what the closed test is for.
 | The checks stay queued | GitHub has no machine for them yet, and they start by themselves. A free account runs [20 jobs at once](https://docs.github.com/en/actions/reference/limits), and work in your other repositories counts too. Cancel what you do not need there. |
 | GitHub says the branch is out of date | Once it can merge, the next round merges main into it. Or click **Update branch** yourself. Then wait for the checks, and ask `can-merge` again. |
 | An agent shows another account, or says `gh` is not signed in | Its tool hides the token. Use the settings directory in [part 4](#check-each-agent). |
+| The issue "Closed test: the agents' machine" says for an hour that tasks are running | The script was stopped, or its machine sleeps. Look at its terminal, and start the same command again if it has ended. |
 | `round.py` says a tool is not installed, and you have it | This login's `PATH` does not lead to it. `command -v claude` must print a file's path, not an alias. |
 | An Antigravity test owner's log says `authentication required` | `agy` is not signed in on this login. Start it once by hand, sign in, and run the round with `--check`. |
 | `round.py` says GitHub no longer accepts the kept token | The token ran out, or was deleted. Start the script at a terminal, and paste a new one. |

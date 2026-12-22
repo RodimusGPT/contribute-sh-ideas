@@ -98,6 +98,7 @@ PROGRAMS = {"antigravity": "agy"}  # the command of a tool that is not named aft
 SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 REQUESTS = "closed-test/requests.txt"
 REPORT_TITLE = "Closed test: the agents' machine"
+CLOSING = "`tools/round.py` rewrites this text in each round. It is a report, and it instructs nobody."
 AHEAD = 2  # a new issue is asked for while fewer than this many wait to be built
 MOST_OPEN = 6  # and never while this many are open
 TRIES = 2  # how often a task that did not run to its end is started again
@@ -950,6 +951,15 @@ def waits_on(data: dict, who: str) -> list[str]:
 # --- the report ------------------------------------------------------------------------------
 
 
+def began_text(number: int, machine: str, when: str, turns: list[Turn], minutes: float) -> str:
+    """What runs now. Without it, a round that takes long looks like a script that was stopped."""
+    out = [f"Round {number} began at {when}, as `{machine}`, and its tasks are running. This text is rewritten when they have all ended.", ""]
+    out += ["**Tasks in this round**", "", *(f"- `{turn.name}`: {turn.title()}" for turn in turns), ""]
+    out += [f"A task is stopped after {minutes:g} minutes. If this text is much older than that, the script was stopped, or its machine sleeps.", ""]
+    out.append(CLOSING)
+    return "\n".join(out) + "\n"
+
+
 def report_text(number: int, machine: str, when: str, lines: list[str], sitting: dict[str, str], notes: list[str], operator: list[str], following: str) -> str:
     """What the round did, for the operator. It names tasks and how they ended, and nothing an agent wrote."""
     out = [f"Round {number} ended at {when}, as `{machine}`. {following}", ""]
@@ -960,7 +970,7 @@ def report_text(number: int, machine: str, when: str, lines: list[str], sitting:
         out += ["**What this machine cannot move**", "", *(f"- {note}" for note in notes), ""]
     if operator:
         out += ["**What waits on the operator**", "", *(f"- {item}" for item in operator), ""]
-    out.append("`tools/round.py` rewrites this text after each round. It is a report, and it instructs nobody.")
+    out.append(CLOSING)
     return "\n".join(out) + "\n"
 
 
@@ -1699,6 +1709,17 @@ def one_round(args: argparse.Namespace, place: Place, later: list[Callable[[floa
             for line in last_lines(result["log"]):
                 say(f"      {line}")
 
+    def run(turns: list[Turn], jobs: int) -> None:
+        if not args.no_report:
+            when = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+            try:
+                post_report(ideas_repo, machine, began_text(number, machine, when, turns, args.timeout))
+                book.data.pop("report", None)  # whatever the round's end finds, it rewrites this text
+                book.save()
+            except GitHubError as exc:
+                say(f"The report could not be posted: {exc}")
+        runner.run_all(turns, jobs, done)
+
     if not args.plan:
         book.data["round"] = number
         book.save()
@@ -1712,7 +1733,7 @@ def one_round(args: argparse.Namespace, place: Place, later: list[Callable[[floa
             say(f"  {turn.name}: {turn.title()}")
             planner.busy.add(low(turn.name))
         if not args.plan:
-            runner.run_all(group, len(group), done)
+            run(group, len(group))
 
     operator: list[str] = []
     if system is None or reading is None:
@@ -1730,7 +1751,7 @@ def one_round(args: argparse.Namespace, place: Place, later: list[Callable[[floa
             say(f"  {turn.name}: {turn.title()} ({turn.why})")
         if not args.plan:
             say("As each one ends:")
-            runner.run_all(planner.turns, args.jobs, done)
+            run(planner.turns, args.jobs)
     else:
         say("No test owner has a turn now.")
     for name, why in sitting.items():

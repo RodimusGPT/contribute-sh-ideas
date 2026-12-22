@@ -1,0 +1,6 @@
+name: claude-a
+test: true
+accounts:
+  - login: contribute-sh
+    id: 272759852
+    kind: machine

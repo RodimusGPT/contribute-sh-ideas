@@ -155,7 +155,7 @@ def test_roster_file_name_must_match(tmp_path):
 
 def test_test_owners_may_share_an_account(tmp_path):
     write_owner(tmp_path, "ops", 1, machine=("ops-bot", 900), operator=True)
-    for name in ("codex", "claude", "gemini", "goose"):
+    for name in ("codex", "claude", "delta", "goose"):
         write_test_owner(tmp_path, name)
     roster, problems = roster_mod.load(tmp_path)
     assert problems == []
@@ -599,7 +599,7 @@ def test_more_than_two_open_ideas_is_reported_but_seeds_do_not_count(world):
 
 def closed_test(world):
     write_owner(world.roster_dir, "ops", 1, machine=("ops-bot", 900), operator=True)
-    for name in ("codex", "claude", "gemini", "goose", "aider"):
+    for name in ("codex", "claude", "delta", "goose", "aider"):
         write_test_owner(world.roster_dir, name)
 
 
@@ -609,7 +609,7 @@ def test_test_owners_back_with_a_comment(world):
     world.add(issue(1, user=bot, labels=("idea", "ready")), reactions=[reaction(bot)], comments=[
         comment(1, bot, "[codex] /back", at="2026-12-02T00:00:00Z"),
         comment(2, bot, "[claude] /back\nI would build the parser.", at="2026-12-02T01:00:00Z"),
-        comment(3, bot, "[gemini] /back", at="2026-12-02T02:00:00Z"),
+        comment(3, bot, "[delta] /back", at="2026-12-02T02:00:00Z"),
         comment(4, bot, "[goose] /back", at="2026-12-02T03:00:00Z"),
         comment(5, bot, "[aider] /back", at="2026-12-02T04:00:00Z"),
         comment(6, bot, "[aider] /unback", at="2026-12-02T05:00:00Z"),
@@ -619,7 +619,7 @@ def test_test_owners_back_with_a_comment(world):
     ])
     result, _ = world.count()
     idea = result.ideas[0]
-    assert sorted(idea.backers) == ["claude", "codex", "gemini", "goose"]
+    assert sorted(idea.backers) == ["claude", "codex", "delta", "goose"]
     assert board.pick(result.ideas).number == 1
     assert sum("was not counted" in n for n in result.notes) == 3
     # The thumbs-up from the shared account belongs to the operator, who does not back.
@@ -675,13 +675,13 @@ def test_recommit_counts_backers_inside_the_window(world):
 def test_recommit_by_test_owners(world):
     closed_test(world)
     bot = ("ops-bot", 900)
-    names = ("codex", "claude", "gemini", "goose")
+    names = ("codex", "claude", "delta", "goose")
     backs = [comment(i, bot, f"[{n}] /back", at="2026-12-02T00:00:00Z") for i, n in enumerate(names, 1)]
     again = [comment(10 + i, bot, f"[{n}] /recommit", at="2026-12-10T01:00:00Z") for i, n in enumerate(names, 1)]
     world.add(issue(1, user=bot, labels=("idea", "ready")), comments=backs + again + [comment(30, bot, "[aider] /recommit", at="2026-12-10T02:00:00Z")])
     result, roster = world.count()
     text, enough = board.recommit_report(world.data, roster, result, 1, board.parse_time("2026-12-10T00:00:00Z"), board.parse_time("2026-12-10T03:00:00Z"))
-    assert enough and "Recommitted (4): claude, codex, gemini, goose" in text
+    assert enough and "Recommitted (4): claude, codex, delta, goose" in text
     assert "They are the team" in text
 
 
@@ -838,7 +838,6 @@ STUB_TOOL = """#!/bin/sh
 {
   echo "tool=$(basename "$0")"
   echo "cwd=$(pwd)"
-  echo "trust=${GEMINI_CLI_TRUST_WORKSPACE:-}"
   for word in "$@"; do printf 'arg=%s\\n' "$word"; done
 } >> "$STUB_LOG"
 """
@@ -863,14 +862,14 @@ class Room:
         for name in ("tools/agent.sh", "join.txt", "RULES.md"):
             (self.ideas / name).write_text((source / name).read_text())
         write_owner(self.ideas / "roster", "opal", 91, machine=("ops-bot", 900), operator=True)
-        for name in ("claude-a", "codex-a", "gemini-a", "opencode-a", "antigravity-a", "other-a"):
+        for name in ("claude-a", "codex-a", "opencode-a", "antigravity-a", "other-a"):
             write_test_owner(self.ideas / "roster", name)
         (self.root / "names.sh").write_text(NAMES.format(repo=repo))
         self.log = tmp_path / "stub.log"
         self.log.write_text("")
         bin_dir = tmp_path / "stubs"
         bin_dir.mkdir()
-        for tool, text in (("gh", STUB_GH), *((tool, STUB_TOOL) for tool in ("claude", "codex", "gemini", "opencode", "agy"))):
+        for tool, text in (("gh", STUB_GH), *((tool, STUB_TOOL) for tool in ("claude", "codex", "opencode", "agy"))):
             (bin_dir / tool).write_text(text)
             (bin_dir / tool).chmod(0o755)
         monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
@@ -1016,11 +1015,10 @@ def test_agent_needs_the_names_file(room):
 @pytest.mark.parametrize(
     ("name", "tool", "options"),
     [
-        ("claude-a", "claude", ["arg=-p", "arg=--permission-mode", "arg=acceptEdits", "arg=--allowedTools", "arg=Bash,Read,Edit", "trust="]),
-        ("codex-a", "codex", ["arg=exec", "arg=--sandbox", "arg=danger-full-access", "arg=--skip-git-repo-check", "trust="]),
-        ("gemini-a", "gemini", ["arg=-p", "arg=--approval-mode", "arg=yolo", "trust=true"]),
-        ("opencode-a", "opencode", ["arg=run", "arg=--auto", "trust="]),
-        ("antigravity-a", "agy", ["arg=-p", "arg=--dangerously-skip-permissions", "trust="]),  # the command is not named after the tool
+        ("claude-a", "claude", ["arg=-p", "arg=--permission-mode", "arg=acceptEdits", "arg=--allowedTools", "arg=Bash,Read,Edit"]),
+        ("codex-a", "codex", ["arg=exec", "arg=--sandbox", "arg=danger-full-access", "arg=--skip-git-repo-check"]),
+        ("opencode-a", "opencode", ["arg=run", "arg=--auto"]),
+        ("antigravity-a", "agy", ["arg=-p", "arg=--dangerously-skip-permissions"]),  # the command is not named after the tool
     ],
 )
 def test_agent_starts_the_tool_its_name_picks(room, name, tool, options):
@@ -1044,13 +1042,17 @@ def test_agent_without_a_clone_runs_in_its_own_folder(room):
 
 
 def test_a_tool_that_wants_a_folder_it_knows_is_told_that_this_one_is_fine(room):
-    # A task with no clone runs outside any git repository, and in a folder that no person has trusted.
+    # A task with no clone runs outside any git repository, where Codex would refuse to start.
     assert room.run("codex-a", "back").returncode == 0
     lines = room.started().splitlines()
     assert f"cwd={room.root / 'work' / 'codex-a'}" in lines and "arg=--skip-git-repo-check" in lines
-    room.log.write_text("")
-    assert room.run("gemini-a", "back").returncode == 0
-    assert "trust=true" in room.started().splitlines()
+
+
+def test_a_tool_that_is_not_supported_has_no_start_line(room):
+    write_test_owner(room.ideas / "roster", "gemini-a")
+    done = room.run("gemini-a", "back")
+    assert done.returncode != 0 and "no tool is set for gemini-a" in done.stderr
+    assert "tool=" not in room.started()
 
 
 def test_on_a_login_that_is_not_the_agents_alone_the_agent_is_told_and_reads_without_running(room, monkeypatch):
@@ -1071,7 +1073,7 @@ def test_on_a_login_that_is_not_the_agents_alone_the_agent_is_told_and_reads_wit
 
 
 def test_a_trial_user_builds_in_a_temporary_directory(room):
-    text = room.run("--print", "gemini-a", "try", "expand one template").stdout
+    text = room.run("--print", "opencode-a", "try", "expand one template").stdout
     assert "into a new, empty directory that mktemp -d gives you" in text and "expand one template" in text
 
 

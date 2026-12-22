@@ -19,8 +19,8 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import round as rounds
 
 SOURCE = pathlib.Path(__file__).resolve().parents[2]
-NAMES = ["claude-a", "claude-b", "codex-a", "codex-b", "gemini-a"]
-TEAM = NAMES[:4]  # gemini-a is the spare: it builds and writes, and confirms nothing yet
+NAMES = ["claude-a", "claude-b", "codex-a", "codex-b", "opencode-a"]
+TEAM = NAMES[:4]  # opencode-a is the spare: it builds and writes, and confirms nothing yet
 HEAD = "a" * 40
 BOT = {"login": "ops-bot", "id": 900}
 TOKEN = "ghp_" + "m" * 36  # the machine account's token, as the owner pastes it at the set-up
@@ -70,10 +70,9 @@ def test_the_ideas_repository_is_read_from_the_address_of_origin(address, expect
 
 
 def test_the_system_is_the_one_the_readme_links_under_current_system():
-    readme = (SOURCE / "README.md").read_text()
-    assert rounds.current_system(readme) is None  # "None yet."
-    linked = readme.replace("\nNone yet.\n", "\n[widget](https://github.com/opal/widget)\n")
-    assert rounds.current_system(linked) == "opal/widget"
+    head, mark, _ = (SOURCE / "README.md").read_text().partition("\n## Current system")  # this checkout may link a system already
+    assert mark and rounds.current_system(f"{head}{mark}\n\nNone yet.\n") is None
+    assert rounds.current_system(f"{head}{mark}\n\n[widget](https://github.com/opal/widget)\n") == "opal/widget"
     assert rounds.current_system("# x\n\nSee [other](https://github.com/a/b).\n\n## Current system\n\nNone yet.\n") is None
     assert rounds.current_system("no such heading [x](https://github.com/a/b)") is None
 
@@ -81,8 +80,8 @@ def test_the_system_is_the_one_the_readme_links_under_current_system():
 def test_trial_users_are_read_from_the_layout_readiness_md_gives():
     layout = (SOURCE / "READINESS.md").read_text().split("```markdown\n")[1].split("```")[0]
     assert rounds.trial_users(layout) == {"login-one", "login-two"}
-    text = "## Readiness\n\n**Trial users:**\n\n- the operator: a task\n- `Gemini-A`: three examples\n\n**Later:** `codex-a`: no\n"
-    assert rounds.trial_users(text) == {"gemini-a"}
+    text = "## Readiness\n\n**Trial users:**\n\n- the operator: a task\n- `OpenCode-A`: three examples\n\n**Later:** `codex-a`: no\n"
+    assert rounds.trial_users(text) == {"opencode-a"}
 
 
 def test_the_names_file_is_written_for_agent_sh(tmp_path):
@@ -207,7 +206,7 @@ def test_a_shape_change_is_read_by_two_and_the_spare_reads_nothing(book):
     assert titles(plan(book, waits(BUSY, [half]))) == [("claude-b", "confirm 7")]
     posted = pull | {"missing": 1, "posted_confirms": ["Claude-A"]}
     assert titles(plan(book, waits(BUSY, [posted]))) == [("claude-b", "confirm 7")]
-    alone = plan(book, waits(BUSY, [pull]), names=["gemini-a", "codex-a"])  # neither may confirm it
+    alone = plan(book, waits(BUSY, [pull]), names=["opencode-a", "codex-a"])  # neither may confirm it
     assert alone.turns == [] and "needs 2 more confirmation(s)" in alone.notes[0]
 
 
@@ -263,18 +262,18 @@ def test_a_changed_issue_or_a_merge_gives_the_readers_a_fresh_look(book):
 
 def test_a_free_issue_goes_first_to_the_spare_and_last_to_its_writer(book):
     data = waits([*BUSY, an_issue(5, "free", "anyone")])
-    assert titles(plan(book, data)) == [("gemini-a", "take 5")]
-    held = waits([*BUSY, an_issue(5, "free", "anyone")], claims={"gemini-a": 2}, posted={"3": ["claude-b"]})
+    assert titles(plan(book, data)) == [("opencode-a", "take 5")]
+    held = waits([*BUSY, an_issue(5, "free", "anyone")], claims={"opencode-a": 2}, posted={"3": ["claude-b"]})
     assert titles(plan(book, held)) == [("codex-a", "take 5")]  # the spare holds a claim, and claude-b has posted one
-    only = waits([*BUSY, an_issue(5, "free", "anyone")], claims={"claude-b": 2, "codex-a": 3, "codex-b": 4, "gemini-a": 6})
+    only = waits([*BUSY, an_issue(5, "free", "anyone")], claims={"claude-b": 2, "codex-a": 3, "codex-b": 4, "opencode-a": 6})
     assert titles(plan(book, only)) == [("claude-a", "take 5")]
     ran(book, plan(book, data))
     assert titles(plan(book, data)) == [("claude-b", "take 5")]  # the spare took it once, and it is still free
 
 
 def test_two_free_issues_go_to_two_test_owners(book):
-    data = waits([an_issue(5, "free", "anyone"), an_issue(6, "free", "anyone", writer="gemini-a")])
-    assert titles(plan(book, data)) == [("gemini-a", "take 5"), ("claude-a", "take 6")]
+    data = waits([an_issue(5, "free", "anyone"), an_issue(6, "free", "anyone", writer="opencode-a")])
+    assert titles(plan(book, data)) == [("opencode-a", "take 5"), ("claude-a", "take 6")]
 
 
 def test_a_new_issue_is_asked_for_while_too_little_waits_to_be_built(book):
@@ -298,8 +297,8 @@ def test_a_new_issue_is_asked_for_while_too_little_waits_to_be_built(book):
 def test_each_test_owner_gets_one_turn_and_the_most_pressing_one(book):
     data = waits(
         [an_issue(4, "claimed", "claude-b"), an_issue(5, "needs-ready", "confirmers", writer="codex-b"), an_issue(6, "free", "anyone")],
-        [a_pull(7, "checks-failed", "codex-a"), a_pull(8, "needs-confirmation", "confirmers", missing=1, builder="gemini-a", cannot_confirm=["gemini-a", "claude-a"])],
-        claims={"codex-a": 1, "gemini-a": 2, "claude-b": 4},
+        [a_pull(7, "checks-failed", "codex-a"), a_pull(8, "needs-confirmation", "confirmers", missing=1, builder="opencode-a", cannot_confirm=["opencode-a", "claude-a"])],
+        claims={"codex-a": 1, "opencode-a": 2, "claude-b": 4},
     )
     assert titles(plan(book, data)) == [("codex-a", "fix 7"), ("claude-b", "build 4"), ("codex-b", "confirm 8"), ("claude-a", "ready 5")]
     # Nobody is left for the free issue, and it waits for the next round.
@@ -344,12 +343,12 @@ def test_only_a_test_owners_own_command_from_the_machine_account_counts():
         said("[stranger] /back"),
         said("/back"),
         said("I would back this.\n[codex-b] /back"),
-        said("[Gemini-A] /back"),
-        said("## Readiness\n\n**Trial users:**\n\n- the operator: a task\n- `gemini-a`: another\n", user={"login": "opal", "id": 91}),
+        said("[OpenCode-A] /back"),
+        said("## Readiness\n\n**Trial users:**\n\n- the operator: a task\n- `opencode-a`: another\n", user={"login": "opal", "id": 91}),
         said("[claude-a] /recommit"),
         said("[claude-a] /recommit"),
     ])  # fmt: skip
-    assert found == {"number": 1, "title": "Idea: number 1", "labels": ["idea"], "backers": ["claude-a", "gemini-a"], "recommitted": ["claude-a"], "trial": ["gemini-a"]}
+    assert found == {"number": 1, "title": "Idea: number 1", "labels": ["idea"], "backers": ["claude-a", "opencode-a"], "recommitted": ["claude-a"], "trial": ["opencode-a"]}
 
 
 def test_test_owners_back_once_for_each_set_of_ideas(book):
@@ -381,7 +380,7 @@ def test_an_idea_whose_system_was_released_or_stopped_is_not_backed_again(book):
 
 def test_backers_of_the_picked_idea_recommit_and_a_trial_user_does_not(book):
     backs = [said(f"[{name}] /back") for name in NAMES]
-    ready = said("## Readiness\n\n**Trial users:**\n\n- the operator: a task\n- `gemini-a`: another\n", user={"login": "opal", "id": 91})
+    ready = said("## Readiness\n\n**Trial users:**\n\n- the operator: a task\n- `opencode-a`: another\n", user={"login": "opal", "id": 91})
     picked = idea(labels=("idea", "ready", "picked"), comments=[*backs, ready, said("[claude-a] /recommit")])
     planner = rounds.Planner(NAMES, book)
     rounds.plan_choosing([idea(2), picked], planner)
@@ -399,12 +398,12 @@ def test_requests_run_once_and_lines_that_share_an_id_form_one_group(book, tmp_p
     path = tmp_path / "requests.txt"
     path.write_text(
         "# two claims at the same moment\n\nr1 claude-a claim 12\nr1 codex-a claim 12\n"
-        'r2 gemini-a try "expand three examples"\nr3 nobody back\nr4 claude-b\nr5 claude-b do "an unclosed quote\n'
+        'r2 opencode-a try "expand three examples"\nr3 nobody back\nr4 claude-b\nr5 claude-b do "an unclosed quote\n'
     )
     planner = rounds.Planner(NAMES, book)
     first, second = rounds.read_requests(path, planner)
     assert [(turn.name, turn.task, turn.args) for turn in first] == [("claude-a", "claim", ("12",)), ("codex-a", "claim", ("12",))]
-    assert (second[0].name, second[0].task, second[0].args, second[0].title()) == ("gemini-a", "try", ("expand three examples",), "try for request r2")
+    assert (second[0].name, second[0].task, second[0].args, second[0].title()) == ("opencode-a", "try", ("expand three examples",), "try for request r2")
     assert planner.notes == [
         "closed-test/requests.txt, line 6: nobody has no agent on this machine",
         "closed-test/requests.txt, line 7: it needs an ID, a test owner, and a task",
@@ -617,7 +616,7 @@ IDEA_1 = {"number": 1, "title": "Idea: A command that expands URI Templates", "l
 class Machine:
     """The agents' machine: a clone of the ideas repository, stand-ins for gh and the agent tools, and remotes on disk."""
 
-    def __init__(self, tmp_path, monkeypatch, tools=("claude", "codex", "gemini")):
+    def __init__(self, tmp_path, monkeypatch, tools=("claude", "codex", "opencode")):
         self.tmp = tmp_path
         self.remotes = tmp_path / "remotes"
         self.root = tmp_path / "room"
@@ -654,6 +653,9 @@ class Machine:
         (desk / "roster" / "opal.yml").write_text(
             "name: opal\noperator: true\naccounts:\n  - login: opal\n    id: 91\n    kind: personal\n  - login: ops-bot\n    id: 900\n    kind: machine\n"
         )
+        readme = desk / "README.md"  # the checkout under test may link a system already, and every test starts with none
+        head, mark, _ = readme.read_text().partition("\n## Current system")  # the page's last section
+        readme.write_text(f"{head}{mark}\n\nNone yet.\n")
         self.desk = desk
         self.git("init", "--quiet", "-b", "main", cwd=desk)
         self.publish("Start the ideas repository", first="opal/contribute-sh-ideas")
@@ -780,7 +782,7 @@ def test_before_the_roster_names_the_account_the_round_prints_one_line_for_the_o
     done = machine.round()
     assert done.returncode == 3, done.stderr
     assert "Round 1, as ops-bot, for opal/contribute-sh-ideas." in done.stdout
-    assert "\n  machine account: ops-bot (id 900); agent tools here: claude, codex, gemini\n" in done.stdout
+    assert "\n  machine account: ops-bot (id 900); agent tools here: claude, codex, opencode\n" in done.stdout
     assert machine.started() == [] and machine.load()["writes"] == []
     assert not (machine.root / "work").exists()
 
@@ -789,7 +791,7 @@ def test_a_repository_the_machine_account_cannot_see_is_named_and_gets_no_turn(m
     machine.world["hidden"] = ["repos/opal/contribute-sh-ideas"]  # still private: GitHub answers a stranger "not found"
     machine.save()
     done = machine.round()
-    assert done.returncode == 3 and "\n  machine account: ops-bot (id 900); agent tools here: claude, codex, gemini\n" in done.stdout
+    assert done.returncode == 3 and "\n  machine account: ops-bot (id 900); agent tools here: claude, codex, opencode\n" in done.stdout
     assert "Mend this as well, or nothing the operator does can reach this machine: GitHub shows ops-bot no repository opal/contribute-sh-ideas." in done.stdout
     assert "its owner makes it public at the foot of its Settings page" in done.stdout
     machine.enrol()
@@ -889,10 +891,10 @@ def test_the_first_round_checks_each_tool_and_the_test_owners_back(machine):
     assert done.returncode == 0, done.stderr + done.stdout
     started = machine.started()
     checks, backs = started[:5], started[5:]
-    assert [(tool, owner) for tool, owner, _ in checks] == [("claude", "claude-a"), ("claude", "claude-b"), ("codex", "codex-a"), ("codex", "codex-b"), ("gemini", "gemini-a")]
+    assert [(tool, owner) for tool, owner, _ in checks] == [("claude", "claude-a"), ("claude", "claude-b"), ("codex", "codex-a"), ("codex", "codex-b"), ("opencode", "opencode-a")]
     assert all(task.startswith("Task: run these five commands") for _, _, task in checks)
     assert [(owner, task) for _, owner, task in backs] == [(name, "Task: read every open idea in the ideas repository, and back the ones you would build, three at most.") for name in NAMES]
-    assert "Turns:\n  claude-a: back (1 idea(s) are open)" in done.stdout and "  gemini-a: back ended after" in done.stdout
+    assert "Turns:\n  claude-a: back (1 idea(s) are open)" in done.stdout and "  opencode-a: back ended after" in done.stdout
     names = (machine.root / "round" / "names.sh").read_text()
     assert "MACHINE=ops-bot\nIDEAS=opal/contribute-sh-ideas\nREPO=\nSYSTEM=\n" in names
     log = (machine.root / "round" / "logs" / "0001-06-claude-a-back.log").read_text()
@@ -928,7 +930,7 @@ def test_a_test_owner_sits_out_without_its_tool_or_when_its_tool_cannot_use_the_
     monkeypatch.setenv("STUB_ANSWER_codex", "gh: not signed in")
     done = machine.round("--no-report")
     assert done.returncode == 0, done.stderr
-    assert "gemini-a sat out: gemini is not installed on this machine, or this login's PATH does not lead to it (a shell alias does not count)." in done.stdout
+    assert "opencode-a sat out: opencode is not installed on this machine, or this login's PATH does not lead to it (a shell alias does not count)." in done.stdout
     assert "other-a sat out: tools/agent.sh has no tool for its name." in done.stdout
     assert "codex-a's tool did not show the machine account's ID." in done.stdout
     assert "If it shows another account, or says that gh is not signed in, the tool hides the token from its commands." in done.stdout
@@ -950,14 +952,14 @@ def test_a_test_owner_sits_out_without_its_tool_or_when_its_tool_cannot_use_the_
 def test_antigravity_is_started_through_its_own_command(tmp_path, monkeypatch):
     # Its command is `agy`, so the path is searched for that, and a test owner's name still starts with the tool.
     machine = Machine(tmp_path, monkeypatch, tools=("claude", "agy"))
-    machine.enrol(["claude-a", "antigravity-a", "gemini-a"])
+    machine.enrol(["claude-a", "antigravity-a", "opencode-a"])
     done = machine.round("--no-report")
     assert done.returncode == 0, done.stderr + done.stdout
     assert [(tool, owner, task[:14]) for tool, owner, task in machine.started()] == [
         ("agy", "antigravity-a", "Task: run thes"), ("claude", "claude-a", "Task: run thes"),
         ("agy", "antigravity-a", "Task: read eve"), ("claude", "claude-a", "Task: read eve"),
     ]  # fmt: skip
-    assert "gemini-a sat out: gemini is not installed on this machine" in done.stdout
+    assert "opencode-a sat out: opencode is not installed on this machine" in done.stdout
 
     (tmp_path / "second").mkdir()
     alone = Machine(tmp_path / "second", monkeypatch, tools=("claude",))
@@ -1006,12 +1008,12 @@ def test_the_first_round_of_a_system_forks_it_clones_it_and_gives_the_turns(mach
         assert f"user.name={name}" in config and "user.email=900+ops-bot@users.noreply.github.com" in config
         assert machine.git("rev-parse", "--verify", "upstream/ledger", cwd=clone).returncode == 0
     assert "REPO=widget\nSYSTEM=opal/widget\n" in (machine.root / "round" / "names.sh").read_text()
-    assert "Turns:\n  claude-b: confirm 7 (why 7)\n  gemini-a: take 5 (why 5)\n" in done.stdout
+    assert "Turns:\n  claude-b: confirm 7 (why 7)\n  opencode-a: take 5 (why 5)\n" in done.stdout
     assert "Waits on the operator:\n  #6 a /ready from claude-b is posted and not recorded\n" in done.stdout
     started = machine.started()
     assert [(owner, task.split(":")[1].split(",")[0].strip()) for _, owner, task in started] == [
         ("claude-b", "read pull request #7 in the system's repository"),
-        ("gemini-a", "take issue #5 of the system's repository"),
+        ("opencode-a", "take issue #5 of the system's repository"),
     ]
     log = machine.log.read_text()
     assert "**What waits on the operator**\n\n- #6 a /ready from claude-b is posted and not recorded" in report["fields"]["body"]
@@ -1230,9 +1232,9 @@ def test_at_a_terminal_the_owner_is_led_through_the_set_up_and_the_rounds_start(
         "It has 1 branch: main.",
         "opal/contribute-sh-ideas is public.",
         "Step 4 of 4. Your agent tools, and the roster",
-        "These tools can use ops-bot: claude, codex, gemini.",
+        "These tools can use ops-bot: claude, codex, opencode.",
         "This would add 6 files to opal/contribute-sh-ideas, as one commit to main in your name:",
-        "  one file for each test owner: claude-a, codex-a, gemini-a, claude-b, codex-b",
+        "  one file for each test owner: claude-a, codex-a, opencode-a, claude-b, codex-b",
         "as your standing agreement to rule 16 of RULES.md.",
         "The set-up is done. The rounds start now, as ops-bot.",
         "Round 1, as ops-bot, for opal/contribute-sh-ideas.",
@@ -1251,13 +1253,13 @@ def test_at_a_terminal_the_owner_is_led_through_the_set_up_and_the_rounds_start(
     assert mine == [("PATCH", ""), ("POST", "/git/trees"), ("POST", "/git/commits"), ("PATCH", "/git/refs/heads/main")]
     publication, tree, commit, branch = (w for w in world["writes"] if w["as"] == "opal")
     assert publication["fields"] == {"private": "false"} and branch["given"]["force"] is False
-    assert [blob["path"] for blob in tree["given"]["tree"]] == [f"roster/{name}.yml" for name in (*sorted(NAMES), "opal")]
+    assert [blob["path"] for blob in tree["given"]["tree"]] == [f"roster/{name}.yml" for name in sorted([*NAMES, "opal"])]
     assert all((blob["mode"], blob["type"]) == ("100644", "blob") for blob in tree["given"]["tree"])
     assert commit["given"]["message"] == "Add the operator and the test owners" and len(commit["given"]["parents"]) == 1
     assert [(w["method"], w["route"]) for w in world["writes"] if w["as"] == "ops-bot"] == [("POST", "repos/opal/contribute-sh-ideas/issues")]
 
     roster = roster_on_github(machine)
-    assert sorted(roster) == ["claude-a", "claude-b", "codex-a", "codex-b", "gemini-a", "opal"]
+    assert sorted(roster) == sorted([*NAMES, "opal"])
     today = time.strftime("%Y-%m-%d", time.gmtime())
     assert roster["opal"] == (
         "name: opal\noperator: true\naccounts:\n  - login: opal\n    id: 91\n    kind: personal\n"
@@ -1269,10 +1271,10 @@ def test_at_a_terminal_the_owner_is_led_through_the_set_up_and_the_rounds_start(
     # Each tool was tried once before the roster was written. The first round checked the other two names, and all five backed.
     log = machine.log.read_text()
     started = machine.started()
-    assert [(tool, owner) for tool, owner, _ in started[:5]] == [("claude", "claude-a"), ("codex", "codex-a"), ("gemini", "gemini-a"), ("claude", "claude-b"), ("codex", "codex-b")]
+    assert [(tool, owner) for tool, owner, _ in started[:5]] == [("claude", "claude-a"), ("codex", "codex-a"), ("opencode", "opencode-a"), ("claude", "claude-b"), ("codex", "codex-b")]
     assert all(task.startswith("Task: run these five commands") for _, _, task in started[:5])
     assert sorted(owner for _, owner, _ in started[5:]) == sorted(NAMES) and all(task.startswith("Task: read every open idea") for _, _, task in started[5:])
-    assert log.index("tool=gemini") < log.index("/git/trees")
+    assert log.index("tool=opencode") < log.index("/git/trees")
     assert log.count("- This login is not the agents' alone.") == 10  # every agent that started was told
     assert machine.book()["shared"] == "opal"
 
@@ -1296,7 +1298,7 @@ def test_the_roster_that_the_set_up_writes_passes_the_roster_tool(tmp_path):
 
 
 def test_names_go_over_the_tools_in_turn_and_pass_over_what_is_taken():
-    assert rounds.owner_names(["claude", "codex", "gemini"], set(), 5) == ["claude-a", "codex-a", "gemini-a", "claude-b", "codex-b"]
+    assert rounds.owner_names(["claude", "codex", "opencode"], set(), 5) == ["claude-a", "codex-a", "opencode-a", "claude-b", "codex-b"]
     assert rounds.owner_names(["claude"], {"claude-a", "claude-c"}, 3) == ["claude-b", "claude-d", "claude-e"]
     assert rounds.owner_names(["opencode"], set(), 1) == ["opencode-a"]
 
@@ -1382,7 +1384,7 @@ def test_with_the_token_in_front_a_no_leaves_the_round_as_it_is_away_from_a_term
     code, shown, left = machine.talk([(YES, "n")], "--allow-other-sign-in")
     assert code == 3 and left == [], shown
     assert "It offers this again when you start it anew." in shown and "Step 1 of 4" not in shown
-    assert "\n  machine account: ops-bot (id 900); agent tools here: claude, codex, gemini\n" in shown  # the line for an operator who writes the roster
+    assert "\n  machine account: ops-bot (id 900); agent tools here: claude, codex, opencode\n" in shown  # the line for an operator who writes the roster
     assert machine.load()["writes"] == [] and machine.started() == []
     monkeypatch.setenv("CLOSED_TEST_NO_SET_UP", "1")  # what that no leaves for the rounds that follow it in the same run
     code, shown, _ = machine.talk([], "--allow-other-sign-in")
@@ -1406,7 +1408,7 @@ def test_a_login_with_no_sign_in_is_asked_for_the_token_alone(machine):
     code, shown, left = machine.talk([(PASTE, TOKEN)])
     assert code == 3 and left == [], shown
     assert "The GitHub CLI is not signed in here." in shown and "If this login is for the agents alone, go on." in shown
-    assert "\n  machine account: ops-bot (id 900); agent tools here: claude, codex, gemini\n" in shown and YES not in shown
+    assert "\n  machine account: ops-bot (id 900); agent tools here: claude, codex, opencode\n" in shown and YES not in shown
     assert (machine.root / "gh" / "hosts.yml").exists() and TOKEN not in shown
     # A token that GitHub no longer accepts is asked for again at a terminal, and named away from one.
     (machine.root / "gh" / "hosts.yml").write_text((machine.root / "gh" / "hosts.yml").read_text().replace(TOKEN, "ghp_" + "x" * 36))
@@ -1423,8 +1425,8 @@ def test_a_tool_that_cannot_use_the_account_gets_no_test_owner(machine, monkeypa
     monkeypatch.setenv("STUB_ANSWER_codex", "gh: not signed in")
     code, shown, left = machine.talk([(YES, "y"), (HERE, "y"), (PASTE, TOKEN), (WRITE, "y")])
     assert code == 0 and left == [], shown
-    assert "codex-a's tool did not show the machine account's ID." in shown and "These tools can use ops-bot: claude, gemini." in shown
-    assert sorted(roster_on_github(machine)) == ["claude-a", "claude-b", "claude-c", "gemini-a", "gemini-b", "opal"]
+    assert "codex-a's tool did not show the machine account's ID." in shown and "These tools can use ops-bot: claude, opencode." in shown
+    assert sorted(roster_on_github(machine)) == ["claude-a", "claude-b", "claude-c", "opal", "opencode-a", "opencode-b"]
     assert "codex" not in {tool for tool, _, _ in machine.started()[3:]}  # after its one try, codex is not started again
 
 
@@ -1441,7 +1443,7 @@ def test_the_set_up_finds_antigravity_by_its_command_and_names_test_owners_after
 
 def test_with_no_tool_that_works_no_roster_is_written(machine, monkeypatch):
     fresh(machine, private=False)
-    for tool in ("claude", "codex", "gemini"):
+    for tool in ("claude", "codex", "opencode"):
         monkeypatch.setenv(f"STUB_EXIT_{tool}", "1")
     code, shown, _ = machine.talk([(YES, "y"), (HERE, "y"), (PASTE, TOKEN)])
     assert code == 2 and WRITE not in shown and "round.py: no agent tool here could use the machine account." in shown

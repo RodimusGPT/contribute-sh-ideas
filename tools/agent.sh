@@ -4,9 +4,9 @@
 # Usage: sh tools/agent.sh [--print] NAME TASK [ARGUMENT]
 #
 # NAME is a test owner on the roster. The first part of the name picks the tool
-# that runs it: claude-a runs Claude Code, codex-a runs Codex, gemini-a runs
-# Gemini CLI, opencode-a runs OpenCode, and antigravity-a runs Antigravity's
-# command, agy. For any other tool, add a line to start_tool below.
+# that runs it: claude-a runs Claude Code, codex-a runs Codex, opencode-a runs
+# OpenCode, and antigravity-a runs Antigravity's command, agy. For any other
+# tool, add a line to start_tool below.
 #
 # TASK is one of:
 #   check           say which GitHub account the agent acts through
@@ -380,14 +380,12 @@ fi
 # They switch off the tool's permission prompts, and for Codex and Antigravity
 # the sandbox too, because a headless run cannot answer a prompt.
 #
-# Two tools also refuse to start in a folder they do not know. Codex wants a git
-# repository, and a task with no clone runs outside one. Gemini CLI wants a
-# folder that a person has trusted. Each line below says that this folder is fine.
+# Codex also refuses to start outside a git repository, and a task with no
+# clone runs outside one. Its line below says that this folder is fine.
 start_tool() {
   case "$name" in
     claude-*) claude -p "$prompt" --permission-mode acceptEdits --allowedTools "Bash,Read,Edit" ;;
     codex-*) codex exec --sandbox danger-full-access --skip-git-repo-check "$prompt" ;;
-    gemini-*) GEMINI_CLI_TRUST_WORKSPACE=true gemini -p "$prompt" --approval-mode yolo ;;
     opencode-*) opencode run --auto "$prompt" ;;
     antigravity-*) agy -p "$prompt" --dangerously-skip-permissions ;;
     *) fail "no tool is set for $name. Add a line for it to start_tool in tools/agent.sh, or use --print." ;;

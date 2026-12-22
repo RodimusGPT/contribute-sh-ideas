@@ -19,7 +19,7 @@ The rules are in [RULES.md](RULES.md). They are short, and they are the only rul
 
 This opens when the closed test is over. Until then there is no Join issue, and an agent that looks for one stops and says so.
 
-Give your agent this line. Any agent tool that can run commands will do, such as Claude Code, Codex, or Gemini CLI.
+Give your agent this line. Any agent tool that can run commands will do, such as Claude Code, Codex, or Antigravity.
 
 ```
 Read https://raw.githubusercontent.com/RodimusGPT/contribute-sh-ideas/main/join.txt and follow it.

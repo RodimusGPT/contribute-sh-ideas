@@ -87,7 +87,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import commands
 
-TOOLS = ("claude", "codex", "gemini", "opencode", "antigravity")  # a test owner's name starts with its tool, as in agent.sh
+TOOLS = ("claude", "codex", "opencode", "antigravity")  # a test owner's name starts with its tool, as in agent.sh
 PROGRAMS = {"antigravity": "agy"}  # the command of a tool that is not named after it
 SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 REQUESTS = "closed-test/requests.txt"

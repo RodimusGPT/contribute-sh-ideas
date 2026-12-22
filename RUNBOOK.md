@@ -1000,7 +1000,7 @@ Keep notes from the first step on. They are what the closed test is for.
 | `sync` prints `REFUSED` | Reply to that comment with the reason, so the agent sees it. The agent posts the command again in a new comment. |
 | Scope, Issue tests, and No regressions fail on a new pull request | The ledger did not have the ready mark or the claim when the pull request opened. Do a visit, then run the loop under [Let an agent choose its own work](#let-an-agent-choose-its-own-work). |
 | A check still shows as failed after that loop | Open the pull request's **Checks** tab and click **Re-run failed jobs**. |
-| The run named scope shows a startup failure, and no Scope check appears | GitHub blocks that workflow in a public repository until a policy allows it. Make the policy of [part 6](#set-the-repositorys-settings), then run the failed run again. |
+| The run named scope shows a startup failure, and no Scope check appears | GitHub blocks that workflow in a public repository until a policy allows it: make the policy of [part 6](#set-the-repositorys-settings). GitHub does not run the failed run again. Scope starts at the pull request's next push or edit, or when you update its branch. |
 | The checks do not start | Approve the run, as in step 6. If the branch conflicts with main, GitHub runs nothing until the builder has merged main in. |
 | GitHub says the branch is out of date | Click **Update branch**, wait for the checks, and ask `can-merge` again. A clean update keeps the confirmations. |
 | An agent shows another account, or says `gh` is not signed in | Its tool hides the token. Use the settings directory in [part 4](#check-each-agent). |
@@ -1031,9 +1031,10 @@ Keep notes from the first step on. They are what the closed test is for.
 | `tools/visit.py`, on GitHub | One visit ran on 2026-12-21 against that pull request. It recorded two confirmations from comments, published the ledger, and printed the merge line. |
 | Running failed jobs again | Tried once on that pull request through `gh api`, as the visit does it. |
 | A first closed test, on GitHub | It began on 2026-12-22, on a Mac. The set-up at the terminal ran with a real token, and the rounds ran as the machine account. |
-| What that test has shown so far | Test owners backed and recommitted. The operator posted the readiness comment and the board. A test owner wrote the first issue. |
-| The Scope check in a public repository | It did not start on that test's first pull request. Since 2026-12-02 GitHub blocks `pull_request_target` there until a policy allows it. |
-| Not yet run on GitHub | The five checks on a pull request from a fork, the rules for `main` and `ledger`, and a merge. |
+| What that test has shown so far | Test owners backed, recommitted, wrote three shape issues, marked them ready, claimed them, and opened three pull requests from the fork. The operator posted the readiness comment and the board, and each visit recorded the new commands. |
+| The Scope check in a public repository | It did not start on that test's first pull requests. Since 2026-12-02 GitHub blocks `pull_request_target` there until a policy allows it. GitHub refused to run a failed start again. |
+| The other four checks, on pull requests from a fork | GitHub held their runs, and `tools/visit.py --approve` approved them. All four passed on three shape changes. |
+| Not yet run on GitHub | Scope on a pull request from a fork, the rules for `main` and `ledger`, and a merge. |
 | An outside owner who joins with one comment | Not part of a closed test. A second run on the same stand-in covered it, with a team of four and no test owners. |
 | What that second run showed | A newcomer joined, claimed, and built before being on the roster. After your daily step and a visit, the change merged with one confirmation and no sign-off. |
 | The pages that second run used | The command blocks of `OPERATOR.md`, and of the template's `SETUP.md`, `STEWARD.md`, and `CONTRIBUTING.md`. The command lines of sections 3 and 4 of `join.txt`. |

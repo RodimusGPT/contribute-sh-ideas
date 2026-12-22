@@ -40,8 +40,8 @@ One round does this:
   5. Reads what waits, and on whom. While no system is being built, the test
      owners back ideas and recommit. After that, tools/waits.py in the
      system's repository says what waits.
-  6. Merges main into a pull request that can merge and is only behind main.
-     GitHub lets the machine account do that, because it owns the fork.
+  6. Merges main into the branch of a pull request that can merge and is only
+     behind main. The machine account can push it, because it owns the fork.
   7. Gives each test owner at most one task, through tools/agent.sh.
 
 It never records the ledger, never rules, and never merges: those are the
@@ -235,7 +235,7 @@ def pages(path: str, env: dict[str, str] | None = None) -> list:
 
 
 def send(method: str, path: str, text: dict[str, str] | None = None, typed: dict[str, str] | None = None, env: dict[str, str] | None = None) -> None:
-    """One write to GitHub. As the machine account this script makes three kinds: the account's fork, an update of a branch there, and its report issue."""
+    """One write to GitHub. As the machine account this script makes two kinds: the account's fork, and its own report issue."""
     args = ["api", "-X", method, path]
     for key, value in (text or {}).items():
         args += ["-f", f"{key}={value}"]
@@ -262,8 +262,8 @@ def other_sign_in(machine: str) -> str | None:
     return login if done.returncode == 0 and login and low(login) != low(machine) else None
 
 
-def git(*args: str, cwd: pathlib.Path | None = None, ok: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess:
-    done = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=False)
+def git(*args: str, cwd: pathlib.Path | None = None, ok: tuple[int, ...] = (0,), env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    done = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=False, env=env)
     if done.returncode not in ok:
         raise Stopped(f"git {' '.join(args[:3])} failed: {done.stderr.strip()[:300]}")
     return done
@@ -892,11 +892,37 @@ def read_waits(reading: pathlib.Path, system: str) -> dict:
     return data
 
 
-def bring_up_to_date(system: str, machine: str, data: dict, plan: bool = False) -> list[str]:
-    """Merge main into each pull request that lacks nothing but main's newest commits. Returns a line for each, for the report.
+def merge_main(reading: pathlib.Path, system: str, machine: str, account: int, pull: dict) -> None:
+    """Merge main into one pull request's branch on the machine account's fork, and push that.
 
-    GitHub lets an account do this that can write to the branch. The machine account owns the fork, and the operator may be
-    refused there. It is GitHub's own merge, and one without a conflict keeps the confirmations.
+    The merge is exactly what git makes of the two when they do not conflict, and that keeps the confirmations. GitHub's own
+    "Update branch" would write the account's email address into the commit, unless its settings hide it. No file is checked out.
+    """
+    number, head, fork = pull["number"], pull["head"], f"{machine}/{system.split('/')[1]}"
+    try:
+        live = api(f"repos/{system}/pulls/{number}")["head"]  # type: ignore[index, call-overload]
+        branch, there = str(live["ref"]), low((live["repo"] or {}).get("full_name"))
+        moved = live["sha"] != head
+    except (AttributeError, KeyError, TypeError) as exc:  # this step is no reason to end the rounds
+        raise GitHubError(f"GitHub describes the pull request in a layout this script does not know ({exc!r})") from exc
+    if moved or there != low(fork):
+        raise GitHubError(f"its branch has moved on, or is not on the fork {fork}")
+    git("fetch", "--quiet", "origin", f"refs/pull/{number}/head", cwd=reading)
+    tree = git("merge-tree", "--write-tree", head, "origin/main", cwd=reading, ok=(0, 1, 128, 129))  # 129: a git older than 2.38 does not know the option
+    if tree.returncode != 0:
+        raise GitHubError(f"git cannot merge main into it by itself: {(tree.stderr or tree.stdout).strip()[:200]}")
+    me = {f"GIT_{role}_{what}": value for role in ("AUTHOR", "COMMITTER") for what, value in (("NAME", machine), ("EMAIL", f"{account}+{machine}@users.noreply.github.com"))}
+    made = git("commit-tree", tree.stdout.split()[0], "-p", head, "-p", "origin/main", "-m", f"Merge main into {branch}", cwd=reading, env=os.environ | me).stdout.strip()
+    key = "credential.https://github.com.helper"
+    done = git("-c", f"{key}=", "-c", f"{key}={HELPER}", "push", "--quiet", f"https://github.com/{fork}.git", f"{made}:refs/heads/{branch}", cwd=reading, ok=(0, 1, 128))
+    if done.returncode != 0:
+        raise GitHubError(f"the push failed: {done.stderr.strip()[:200]}")
+
+
+def bring_up_to_date(reading: pathlib.Path, system: str, machine: str, account: int, data: dict, plan: bool = False) -> list[str]:
+    """Merge main into each pull request that can merge and is only behind it. Returns a line for each, for the report.
+
+    The machine account owns the fork, so it can write to the branch. GitHub may refuse that to the operator.
     """
     lines = []
     for pull in data["pulls"]:
@@ -907,8 +933,8 @@ def bring_up_to_date(system: str, machine: str, data: dict, plan: bool = False) 
             say(f"A round would merge main into the branch of #{number}, which is only behind it.")
             continue
         try:
-            send("PUT", f"repos/{system}/pulls/{number}/update-branch", {"expected_head_sha": pull["head"]})
-        except GitHubError as exc:
+            merge_main(reading, system, machine, account, pull)
+        except (GitHubError, Stopped) as exc:
             say(f"The branch of #{number} could not be brought up to date, and stays with the operator: {exc}")
             continue
         pull.update(state="checks-running", who="github", why="its branch was brought up to date with main, and its checks run again")
@@ -1094,6 +1120,7 @@ def take_token(place: Place, owner: str | None) -> dict:
     say("  a. Open a private browser window, so that your own window stays signed in as you.")
     say("  b. If you have no machine account yet, create one there: https://github.com/signup")
     say("     It needs an email address that no GitHub account uses yet. Verify the address when GitHub asks.")
+    say("     Then tick the box that keeps the address private, at https://github.com/settings/emails. GitHub can write it into public commits otherwise.")
     say('  c. In that private window, signed in as the machine account, go to this address, and press "Generate token" at its foot:')
     say(f"     {TOKEN_PAGE}")
     say("  d. Copy the token, paste it here, and press Enter. Nothing shows as you paste.")
@@ -1692,7 +1719,7 @@ def one_round(args: argparse.Namespace, place: Place, later: list[Callable[[floa
         plan_choosing(read_ideas(ideas_repo, account, names), planner)
     else:
         data = read_waits(reading, system)
-        lines += bring_up_to_date(system, machine, data, args.plan)
+        lines += bring_up_to_date(reading, system, machine, account, data, args.plan)
         picked = [item["number"] for item in pages(f"repos/{ideas_repo}/issues?state=open&labels=picked") if "pull_request" not in item]
         plan_building(data, planner, picked[0] if len(picked) == 1 else None)
         operator = waits_on(data, "steward")

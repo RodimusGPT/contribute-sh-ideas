@@ -598,11 +598,6 @@ elif m := re.fullmatch(r"repos/([^/]+/[^/]+)/issues/(\d+)", route):
     for item in world["get"][f"repos/{m[1]}/issues?state=open&creator={me['login']}"]:
         if item["number"] == int(m[2]):
             item["body"] = fields["body"]
-elif m := re.fullmatch(r"repos/([^/]+/[^/]+)/pulls/(\d+)/update-branch", route):
-    if world.get("no_updates"):
-        sys.stderr.write("gh: user doesn't have permission to update head repository (HTTP 403)\n")
-        sys.exit(1)
-    print(json.dumps({"message": "Updating pull request branch.", "url": "https://api.github.com/" + route}))
 elif m := re.fullmatch(r"repos/([^/]+)/([^/]+)/pulls/(\d+)", route):
     if not owns(m[1]) or int(m[3]) in world.get("locked", []):
         missing()
@@ -1122,37 +1117,88 @@ def test_an_agent_works_in_its_own_clone_of_the_fork(machine):
     assert f'- Your clone of the fork is {machine.root / "work" / "claude-b" / "widget"}. Its remote "origin" is the fork, and "upstream" is the system\'s repository.' in lines
 
 
-def test_a_branch_that_is_only_behind_main_is_brought_up_to_date_as_the_account_that_owns_the_fork(machine):
+def left_behind(machine, number=8, ref="issue-7", clash=False):
+    """A pull request from the fork whose branch main has left behind. Returns the commits of both, and the clone that made them."""
     machine.enrol(["claude-a"])
     machine.round("--no-report")
-    behind = a_pull(8, "behind", "steward", why="the branch is behind main")
-    machine.system(waits(BUSY, [behind, a_pull(9, "behind", "steward", account="mika"), a_pull(10, "can-merge", "steward")]))
+    machine.system(waits(BUSY))
+    assert machine.round("--no-report").returncode == 0  # it forks the system
+    work = machine.tmp / "desk" / "change"
+    machine.git("clone", "--quiet", "https://github.com/ops-bot/widget.git", str(work))
+
+    def commit(path, text):
+        (work / path).write_text(text)
+        machine.git("add", "-A", cwd=work)
+        machine.git("commit", "--quiet", "-m", f"Write {path}", cwd=work)
+        return machine.git("rev-parse", "HEAD", cwd=work).stdout.strip()
+
+    machine.git("switch", "--quiet", "-c", ref, cwd=work)
+    head = commit("change.txt", "what the change says\n")
+    machine.git("push", "--quiet", "origin", ref, cwd=work)
+    machine.git("push", "--quiet", "https://github.com/opal/widget.git", f"HEAD:refs/pull/{number}/head", cwd=work)
+    machine.git("switch", "--quiet", "main", cwd=work)
+    main = commit("change.txt" if clash else "other.txt", "what main says\n")
+    machine.git("push", "--quiet", "https://github.com/opal/widget.git", "main", cwd=work)
+    machine.load()["get"][f"repos/opal/widget/pulls/{number}"] = {"head": {"ref": ref, "sha": head, "repo": {"full_name": "ops-bot/widget"}}}
+    machine.save()
+    return head, main, work
+
+
+def test_a_branch_that_is_only_behind_main_is_brought_up_to_date_on_the_fork(machine):
+    head, main, work = left_behind(machine)
+    machine.waits(waits(BUSY, [a_pull(8, "behind", "steward", head=head), a_pull(9, "behind", "steward", account="mika"), a_pull(10, "can-merge", "steward")]))
+    planned = machine.round("--plan")
+    assert planned.returncode == 0 and "A round would merge main into the branch of #8, which is only behind it.\n" in planned.stdout
+    machine.git("fetch", "--quiet", "origin", cwd=work)
+    assert machine.git("rev-parse", "origin/issue-7", cwd=work).stdout.strip() == head  # a plan changes nothing
+
     done = machine.round()
     assert done.returncode == 0, done.stderr + done.stdout
     assert "#8: its branch was brought up to date with main. Its checks run again, and its confirmations stand.\n" in done.stdout
-    writes = machine.load()["writes"]
-    updates = [write for write in writes if "update-branch" in write["route"]]
-    assert updates == [{"method": "PUT", "route": "repos/opal/widget/pulls/8/update-branch", "fields": {"expected_head_sha": HEAD}, "as": "ops-bot"}]
-    body = writes[-1]["fields"]["body"]
+    body = machine.load()["writes"][-1]["fields"]["body"]
     assert "**Tasks in this round**\n\n- #8: brought up to date with main, and its checks run again\n" in body
     assert "**What waits on the operator**\n\n- #9 why 9\n- #10 why 10\n" in body  # another account's branch is not this machine's to change
 
-    planned = machine.round("--plan")
-    assert planned.returncode == 0 and "A round would merge main into the branch of #8, which is only behind it.\n" in planned.stdout
-    assert machine.load()["writes"] == writes
+    machine.git("fetch", "--quiet", "origin", cwd=work)
+    show = machine.git("log", "-1", "--format=%P|%an <%ae>|%cn <%ce>|%s", "origin/issue-7", cwd=work).stdout.strip()
+    ours = "ops-bot <900+ops-bot@users.noreply.github.com>"  # the address that GitHub gives an account to hide its own
+    assert show == f"{head} {main}|{ours}|{ours}|Merge main into issue-7"
+    assert machine.git("show", "origin/issue-7:change.txt", cwd=work).stdout == "what the change says\n"
+    assert machine.git("show", "origin/issue-7:other.txt", cwd=work).stdout == "what main says\n"
 
 
-def test_a_branch_that_github_does_not_let_the_round_update_stays_with_the_operator(machine):
-    machine.enrol(["claude-a"])
-    machine.round("--no-report")
-    machine.system(waits(BUSY, [a_pull(8, "behind", "steward")]))
-    machine.world["no_updates"] = True
+@pytest.mark.parametrize(
+    ("trouble", "says"),
+    [
+        ("a push came in between", "the push failed: "),
+        ("the pull request has a newer commit", "its branch has moved on, or is not on the fork ops-bot/widget"),
+        ("the fork is gone", "its branch has moved on, or is not on the fork ops-bot/widget"),
+        ("it conflicts after all", "git cannot merge main into it by itself: "),
+        ("the answer has another layout", "GitHub describes the pull request in a layout this script does not know ("),
+    ],
+)
+def test_a_branch_that_the_round_cannot_bring_up_to_date_stays_with_the_operator(machine, trouble, says):
+    head, _, work = left_behind(machine, clash=trouble == "it conflicts after all")
+    live = machine.load()["get"]["repos/opal/widget/pulls/8"]["head"]
+    if trouble == "a push came in between":
+        machine.git("switch", "--quiet", "issue-7", cwd=work)
+        machine.git("commit", "--quiet", "--allow-empty", "-m", "One more thing", cwd=work)
+        machine.git("push", "--quiet", "origin", "issue-7", cwd=work)
+    elif trouble == "the pull request has a newer commit":
+        live["sha"] = HEAD
+    elif trouble == "the fork is gone":
+        live["repo"] = None
+    elif trouble == "the answer has another layout":
+        live["repo"] = "ops-bot/widget"
     machine.save()
+    machine.waits(waits(BUSY, [a_pull(8, "behind", "steward", head=head)]))
+    before = machine.git("ls-remote", "origin", "issue-7", cwd=work).stdout
     done = machine.round()
     assert done.returncode == 0, done.stderr + done.stdout
-    assert "The branch of #8 could not be brought up to date, and stays with the operator: gh api -X PUT" in done.stdout
+    assert f"The branch of #8 could not be brought up to date, and stays with the operator: {says}" in done.stdout
     assert "Waits on the operator:\n  #8 why 8\n" in done.stdout
     assert "**Tasks in this round**\n\nNone.\n" in machine.load()["writes"][-1]["fields"]["body"]
+    assert machine.git("ls-remote", "origin", "issue-7", cwd=work).stdout == before
 
 
 def test_a_system_that_is_not_set_up_yet_is_waited_for(machine):

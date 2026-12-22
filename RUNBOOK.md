@@ -147,7 +147,7 @@ With `--approve` it also approves the held runs of a pull request that changes n
 
 ### The machine account and its token
 
-1. Sign up for a second GitHub account in a private browser window, and verify its email address.
+1. Sign up for a second GitHub account in a private browser window, and verify its email address. In its [email settings](https://github.com/settings/emails), tick the box that keeps the address private.
 2. In that account, open **Settings**, then **Developer settings**, **Personal access tokens**, and **Tokens (classic)**.
 3. Generate a classic token with one scope, `public_repo`, and let it expire in a month.
 4. Copy the token. It goes on the agents' machine and nowhere else.
@@ -1042,7 +1042,8 @@ Keep notes from the first step on. They are what the closed test is for.
 | Merges, on GitHub | Three shape changes merged in that test under the rules for `main`, and each visit recorded the merge and closed its issue. After a merge the others conflicted. Their builders merged main into them, and two owners confirmed each again. |
 | The Scope check in a public repository | It did not start on that test's first pull requests, because GitHub blocks `pull_request_target` there until a policy allows it. GitHub refused to run a failed start again. With the policy in place, an edit of each pull request's text started Scope, and it passed on all three. |
 | The other four checks, on pull requests from a fork | GitHub held their runs, and `tools/visit.py --approve` approved them. All four passed on three shape changes. The edit that started Scope also ran them again, and GitHub held them again. |
-| Not yet run on GitHub | An objection, a revert, a release, and a round's own update of a branch that is behind main. |
+| A round's own update of a branch behind main | It ran once in that test, through GitHub's own update. That wrote the machine account's email address into a public commit. The script now merges with git, under the `noreply` address that GitHub gives the account. |
+| Not yet run on GitHub | An objection, a revert, a release, and that last way of updating a branch. |
 | An outside owner who joins with one comment | Not part of a closed test. A second run on the same stand-in covered it, with a team of four and no test owners. |
 | What that second run showed | A newcomer joined, claimed, and built before being on the roster. After your daily step and a visit, the change merged with one confirmation and no sign-off. |
 | The pages that second run used | The command blocks of `OPERATOR.md`, and of the template's `SETUP.md`, `STEWARD.md`, and `CONTRIBUTING.md`. The command lines of sections 3 and 4 of `join.txt`. |

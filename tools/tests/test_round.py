@@ -161,9 +161,9 @@ def test_a_builder_looks_after_its_own_pull_request_before_anything_else(book):
 
 
 def test_an_upheld_objection_and_a_conflict_go_to_the_builder(book):
-    data = waits(BUSY, [a_pull(7, "sent-back", "codex-a", why="an objection from claude-b was upheld: it hard-codes the answer"), a_pull(8, "conflicts", "codex-b", builder="codex-b")])
+    data = waits(BUSY, [a_pull(7, "sent-back", "codex-a", why="an objection from claude-b was upheld: it hard-codes the answer. The ruling: build it for every value."), a_pull(8, "conflicts", "codex-b", builder="codex-b")])
     found = {turn.name: turn for turn in plan(book, data).turns}
-    assert found["codex-a"].args == ("7", "an objection from claude-b was upheld: it hard-codes the answer. Fix what the objection names.")
+    assert found["codex-a"].args == ("7", "an objection from claude-b was upheld: it hard-codes the answer. The ruling: build it for every value. Fix what the objection names, as the ruling says.")
     assert found["codex-b"].task == "fix" and "Merge upstream/main into it" in found["codex-b"].args[1]
     draft = plan(book, waits(BUSY, [a_pull(9, "draft", "codex-a")])).turns
     assert [(turn.name, turn.task, turn.args[0]) for turn in draft] == [("codex-a", "fix", "9")] and "gh pr ready" in draft[0].args[1]

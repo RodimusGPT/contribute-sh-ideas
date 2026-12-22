@@ -128,7 +128,7 @@ RANG = "CLOSED_TEST_RANG"  # the question that rang the terminal's bell last, so
 
 FIX = {
     "checks-failed": "{why}. Read what each failed check says on the pull request's page, and fix what it names.",
-    "sent-back": "{why}. Fix what the objection names.",
+    "sent-back": "{why}. Fix what the objection names, as the ruling says.",
     "conflicts": "The branch conflicts with main. Merge upstream/main into it, settle each conflict, and keep to the files the issue lists.",
     "draft": "The pull request is a draft, and a draft cannot merge. Mark it ready for review with gh pr ready, and change nothing else.",
 }
@@ -568,7 +568,7 @@ def plan_building(data: dict, planner: Planner, idea: int | None = None) -> None
     for pull in pulls:
         number, head = pull["number"], pull["head"][:12]
         if pull["state"] in FIX:
-            what = FIX[pull["state"]].format(why=pull["why"])
+            what = FIX[pull["state"]].format(why=pull["why"].rstrip("."))
             planner.give(pull["who"], "fix", (str(number), what), pull["why"], f"fix:{number}:{head}:{pull['state']}", limit=2, most=MOST_FIXES)
         elif pull["state"] == "refused":
             if pull.get("committer"):

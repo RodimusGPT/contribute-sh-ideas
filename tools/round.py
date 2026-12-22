@@ -17,8 +17,9 @@ offers to set the test up, and it asks before each step. Three things take a
 person: creating the machine account on GitHub, pasting its token once, and
 saying yes to what becomes public. The script keeps the token in gh/, beside
 this checkout, tries each agent tool, writes the roster, and starts the rounds.
-After that the same command asks nothing more. Later it asks one more thing at
-that terminal: whether the system's repository becomes public.
+After that the same command asks nothing more. Later it asks two more things at
+that terminal: whether the system's repository becomes public, and whether it
+gets the settings that its rules rest on, such as the rule that protects main.
 
 The agents act as the machine account, never as an owner. Away from a terminal
 the script asks nothing. It does not run where the GitHub CLI acts as an owner.
@@ -111,6 +112,11 @@ HELPER = "!gh auth git-credential"  # in a test owner's clone, git takes its Git
 CHECK_MINUTES = 5  # how long a tool may take over the check that the set-up runs
 ANSWER_WAIT = 120  # how long a question that comes up between rounds waits for a person, in seconds
 DECLINED = "CLOSED_TEST_NO_SET_UP"  # set once the owner said no to the set-up, so that the rounds of this run do not offer it again
+CHECKS = ("Scope", "Build", "Issue tests", "No regressions", "Size and format")  # the five checks that a system's workflows report on a pull request
+ACTIONS = "github-actions"  # the app that runs a repository's workflows, by the name GitHub gives it
+SCOPE_WORKFLOW = ".github/workflows/scope.yml"  # the one workflow of a system that starts on pull_request_target, from the default branch
+POLICY = "Allow the Scope check"  # the name of the policy that lets it start
+UNSETTLED = "CLOSED_TEST_NO_SETTINGS"  # how the question about the system's settings ended in this run: "no", or the time when nobody answered
 
 FIX = {
     "checks-failed": "{why}. Read what each failed check says on the pull request's page, and fix what it names.",
@@ -1057,6 +1063,180 @@ def make_public(repo: str, mine: dict[str, str], wait: float | None = None) -> b
     return answer
 
 
+@dataclass
+class Setting:
+    """One setting of a system's repository that its rules rest on, and that only its owner can make."""
+
+    what: str  # what holds once it is made, as the owner reads it at the terminal
+    step: str  # where SETUP.md of the system's repository has it, for making it by hand
+    calls: list[tuple[str, str, dict | None]]  # the request that makes it: method, path, and body. A later one is tried when GitHub refuses the one before.
+    hand: str = ""  # how to make it by hand, where the step's number alone would not do
+
+
+def main_rule(checks: dict) -> dict:
+    """The rule for a system's main branch. `checks` says which checks must pass, in one of the two forms that GitHub takes."""
+    return {
+        "required_status_checks": {"strict": True, **checks},  # strict: on a branch that is up to date with main
+        "enforce_admins": True,  # the rule binds the owner too
+        "required_pull_request_reviews": {"required_approving_review_count": 0},  # confirmations are comments, and the ledger counts them
+        "restrictions": None,
+        "allow_force_pushes": False,
+        "allow_deletions": False,
+    }
+
+
+def rule_of(repo: str, branch: str, protected: dict[str, bool], mine: dict[str, str]) -> dict:
+    """The rule that protects a branch, as GitHub describes it to the owner. Empty when the branch has none."""
+    return (exists(f"repos/{repo}/branches/{branch}/protection", mine) or {}) if protected.get(branch) else {}
+
+
+def scope_may_start(repo: str, mine: dict[str, str]) -> bool:
+    """True when an active policy of the repository lets the Scope workflow start on pull_request_target.
+
+    Since December 2026 GitHub starts no workflow on that event in a public repository, unless such a policy allows it.
+    """
+    listed = exists(f"repos/{repo}/actions/policies?has_parents=false", mine) or {}
+    for policy in listed.get("policies") or []:
+        if policy.get("enforcement") != "active" or policy.get("id") is None:
+            continue
+        whole = exists(f"repos/{repo}/actions/policies/{policy['id']}", mine) or {}
+        paths = ((whole.get("conditions") or {}).get("workflow_path") or {}).get("include") or []
+        rules = [rule for rule in whole.get("rules") or [] if rule.get("type") == "restrict_action_events"]
+        events = [event for rule in rules for event in (rule.get("parameters") or {}).get("allowed_events") or []]
+        if "pull_request_target" in events and (not paths or "~ALL" in paths or SCOPE_WORKFLOW in paths):
+            return True
+    return False
+
+
+def unsettled(repo: str, mine: dict[str, str]) -> list[Setting] | None:
+    """The settings that a system's repository lacks. None when the account in `mine` cannot make them there.
+
+    They are the ones that SETUP.md of a system's repository has in steps 5 to 8, 10, and 12. GitHub protects
+    a branch of a free account's repository only while the repository is public, so a private one is passed over.
+    A private one does not need the policy for the Scope check either.
+    """
+    seen = exists(f"repos/{repo}", mine)
+    if seen is None or seen.get("private") or not (seen.get("permissions") or {}).get("admin"):
+        return None
+    lacking: list[Setting] = []
+    if not (seen.get("allow_merge_commit") is True and seen.get("allow_squash_merge") is False and seen.get("allow_rebase_merge") is False):
+        only = {"allow_merge_commit": True, "allow_squash_merge": False, "allow_rebase_merge": False}
+        lacking.append(Setting("A pull request merges with a merge commit only. Squash and rebase merging are switched off.", "step 5", [("PATCH", f"repos/{repo}", only)]))
+
+    path = f"repos/{repo}/actions/permissions/workflow"
+    found = exists(path, mine) or {}
+    if found.get("default_workflow_permissions") != "read" or found.get("can_approve_pull_request_reviews") is not False:
+        token = {"default_workflow_permissions": "read", "can_approve_pull_request_reviews": False}
+        lacking.append(Setting("A workflow's own token can only read, and no workflow can approve a pull request.", "step 6", [("PUT", path, token)]))
+    path = f"repos/{repo}/actions/permissions/fork-pr-contributor-approval"
+    if (exists(path, mine) or {}).get("approval_policy") == "first_time_contributors_new_to_github":
+        policy = {"approval_policy": "first_time_contributors"}
+        lacking.append(Setting("The workflows of someone's first pull request here wait for your approval.", "step 6", [("PUT", path, policy)]))
+    if not scope_may_start(repo, mine):
+        allow = {
+            "name": POLICY,
+            "enforcement": "active",
+            "conditions": {"workflow_path": {"include": [SCOPE_WORKFLOW], "exclude": []}},
+            "rules": [{"type": "restrict_action_events", "parameters": {"allowed_events": ["pull_request_target"]}}],
+        }
+        what = "The Scope check can start. GitHub blocks its kind of workflow in a public repository, until a policy allows it there."
+        hand = f"in that repository's Settings, under Actions and then Policies, add an active policy that allows pull_request_target for {SCOPE_WORKFLOW}."
+        lacking.append(Setting(what, "step 6", [("POST", f"repos/{repo}/actions/policies", allow)], hand))
+
+    protected = {str(item.get("name")): bool(item.get("protected")) for item in pages(f"repos/{repo}/branches", mine)}
+    if "main" in protected:
+        rule = rule_of(repo, "main", protected, mine)
+        required = rule.get("required_status_checks") or {}
+        named = {str(check.get("context")) for check in required.get("checks") or []} | {str(name) for name in required.get("contexts") or []}
+        whole = rule.get("required_pull_request_reviews") and required.get("strict") is True and set(CHECKS) <= named
+        if not whole or (rule.get("enforce_admins") or {}).get("enabled") is not True:
+            app = None  # the app that reports the checks, read from a check on main, so that no other source can stand in for it
+            try:
+                runs = api(f"repos/{repo}/commits/main/check-runs", mine)
+                apps = [run.get("app") or {} for run in (runs.get("check_runs") or [] if isinstance(runs, dict) else [])]
+                app = next((one["id"] for one in apps if one.get("slug") == ACTIONS and isinstance(one.get("id"), int)), None)
+            except GitHubError:
+                pass
+            pinned = {"checks": [{"context": name, **({} if app is None else {"app_id": app})} for name in CHECKS]}
+            path = f"repos/{repo}/branches/main/protection"
+            what = (
+                "main takes a change through a pull request only. The five checks must pass first, on a branch that is up to date. "
+                "Nobody bypasses this rule, and you do not either."
+            )
+            lacking.append(Setting(what, "steps 7 and 12", [("PUT", path, main_rule(pinned)), ("PUT", path, main_rule({"contexts": list(CHECKS)}))]))
+    if "ledger" in protected and (rule_of(repo, "ledger", protected, mine).get("enforce_admins") or {}).get("enabled") is not True:
+        kept = {"required_status_checks": None, "enforce_admins": True, "required_pull_request_reviews": None, "restrictions": None, "allow_force_pushes": False, "allow_deletions": False}  # fmt: skip
+        what = "ledger refuses a force push and a deletion, from you as well, so a recorded line stays recorded."
+        lacking.append(Setting(what, "step 8", [("PUT", f"repos/{repo}/branches/ledger/protection", kept)]))
+
+    path = f"repos/{repo}/private-vulnerability-reporting"
+    if not (exists(path, mine) or {}).get("enabled"):
+        lacking.append(Setting("Anyone can report a vulnerability to you in private.", "step 10", [("PUT", path, None)]))
+    return lacking
+
+
+def settings_due(asked: str, now: float) -> bool:
+    """Whether the owner may be asked about the system's settings now. `asked` is how the question ended before in this run.
+
+    After a no it is not asked again in this run. When nobody answered, it is asked again an hour later, and not at
+    every round: each question rings the terminal's bell, and holds the round up while it waits.
+    """
+    if asked == "no":
+        return False
+    try:
+        return not asked or now - float(asked) >= HEARTBEAT
+    except ValueError:
+        return True
+
+
+def settle(repo: str, mine: dict[str, str], wait: float | None = None) -> bool | None:
+    """Ask the owner whether a system's repository gets the settings it lacks, and make them on a yes. In `mine` the GitHub CLI acts as the owner.
+
+    True: every one is in place. False: the owner said no, or GitHub refused one. None: nobody answered in time, or the owner cannot make them yet.
+    """
+    lacking = unsettled(repo, mine)
+    if not lacking:
+        return None if lacking is None else True
+    count = "One is" if len(lacking) == 1 else f"{len(lacking)} are"
+    say(f"The rules of {repo} rest on settings that only you, its owner, can make. {count} not in place yet:")
+    for setting in lacking:
+        say(f"  - {setting.what}")
+    say("Until then, only your own care keeps a failing change out of main. You can change each one again under the repository's Settings.")
+    answer = ask(f"Make {'it' if len(lacking) == 1 else 'them'} on {repo} now?", wait)
+    if not answer:
+        if answer is False:
+            say("Then they stay as they are. SETUP.md in that repository has each one, for making it by hand before the first merge.")
+        else:
+            say("Nobody answered, so they stay as they are for now, and the round goes on.")
+            say("This is asked again in an hour. To be asked at once, stop this script with Ctrl-C and start it again.")
+        return answer
+    refused = 0
+    for setting in lacking:
+        why = ""
+        for method, path, body in setting.calls:
+            try:
+                if body is None:
+                    gh("api", "-X", method, path, env=mine)
+                else:
+                    gh("api", "-X", method, path, "--input", "-", env=mine, given=json.dumps(body))
+                why = ""
+                break
+            except GitHubError as exc:
+                why = str(exc)
+        if why:
+            refused += 1
+            say(f"  Not made: {setting.what}")
+            say(f"    {why}")
+            say(f"    By hand: {setting.hand or f'SETUP.md in that repository, {setting.step}.'}")
+        else:
+            say(f"  Made: {setting.what}")
+    if refused:
+        say(f"GitHub refused {some(refused, 'setting')}. Make {'it' if refused == 1 else 'them'} by hand before the first merge.")
+        return False
+    say(f"The settings of {repo} are in place.")
+    return True
+
+
 def owner_names(tools: list[str], taken: set[str], count: int) -> list[str]:
     """`count` names for test owners, over the tools in turn: claude-a, codex-a, claude-b, and so on. A name that is taken is passed over."""
     names: list[str] = []
@@ -1349,6 +1529,20 @@ def one_round(args: argparse.Namespace, place: Place) -> int:
             raise Stopped(f"{system} stays private, so the agents cannot work in it. Start this again when you want to go on.", NOT_READY, final=True)
     if trouble:
         raise Stopped(trouble, NOT_READY)
+    if system and other and asking and low(book.data.get("settled")) != low(system) and settings_due(os.environ.get(UNSETTLED, ""), time.time()):
+        # The owner may be at this terminal. Only the owner can protect the system's branches, and this script does it on a yes.
+        try:
+            made = settle(system, own_sign_in(), ANSWER_WAIT)
+        except (GitHubError, AttributeError, KeyError, TypeError, ValueError) as exc:
+            # GitHub refused a read, or answered in a layout that this script does not know. Either way the rounds go on.
+            say(f"The settings of {system} could not be read, so the next round looks again: {exc}")
+            made = None
+        if made:
+            book.data["settled"] = system
+            book.save()
+        else:
+            # The rounds go on. After a no this is asked again when the script is started anew, and otherwise an hour from now.
+            os.environ[UNSETTLED] = "no" if made is False else str(int(time.time()))
     write_names(place, machine, ideas_repo, system)
     sitting: dict[str, str] = {}
     seated: list[str] = []

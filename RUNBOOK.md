@@ -74,6 +74,10 @@ If the machine account's token is already in your shell, the script offers the s
 
 Later the README links a system. If that repository is still private, the script asks at the same terminal whether to make it public.
 
+Once the system's repository is public, the script asks whether to make the settings that its rules rest on. On a yes it allows merge commits only, lets the Scope check start, protects `main` and `ledger`, and turns on private vulnerability reports. Those are steps 5 to 8, 10, and 12 of that repository's `SETUP.md`.
+
+The rule for `main` requires the five checks from the start, and it binds you too. A no leaves the settings as they are until the script's next start, and with no answer it asks again an hour later. Make them by hand before the first merge, if you say no.
+
 Away from a terminal the script asks nothing. It refuses to run where the GitHub CLI acts as you, or keeps your own sign-in behind the token. `--allow-other-sign-in` starts it beside your sign-in all the same, at your own risk.
 
 ### What a round does
@@ -525,7 +529,7 @@ git -C ledger push -u origin ledger
 
 ### Set the repository's settings
 
-Allow only merge commits:
+[The set-up at the terminal](#the-set-up-at-the-terminal) makes these settings on your yes, once the repository is public. By hand, allow only merge commits first:
 
 ```sh
 gh repo edit "$SYSTEM" --enable-squash-merge=false --enable-rebase-merge=false
@@ -536,8 +540,9 @@ The rest is in the browser, under the repository's **Settings**. The template's 
 | Page | Set |
 | --- | --- |
 | **Actions**, **General** | Keep **Require approval for first-time contributors**. Choose the read-only workflow permissions. Leave **Allow GitHub Actions to create and approve pull requests** cleared. |
+| **Actions**, **Policies** | Add an active policy that allows `pull_request_target` for `.github/workflows/scope.yml`. Without it, GitHub does not start the Scope check in a public repository. |
 | **Branches**, a classic rule for `main` | Select **Require a pull request before merging** and clear **Require approvals** under it. Select **Require status checks to pass before merging** with **Require branches to be up to date before merging**. Select **Do not allow bypassing the above settings**. |
-| **Branches**, a classic rule for `ledger` | Select nothing. The rule alone refuses force pushes and deletions. |
+| **Branches**, a classic rule for `ledger` | Select only **Do not allow bypassing the above settings**. The rule then refuses force pushes and deletions, from you as well. |
 | **Collaborators** | Add nobody. |
 | **Advanced Security** | Enable **Private vulnerability reporting**. |
 
@@ -655,7 +660,7 @@ The agent builds on a branch of the fork, runs the five checks itself, and opens
 
 ### Step 6: let the checks run, and read the change
 
-At your desk. GitHub [holds four of the five checks](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository) on the machine account's pull requests until its first one has merged. Scope runs at once.
+At your desk. GitHub [holds four of the five checks](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository) on the machine account's pull requests until its first one has merged. Scope runs at once, because the policy of part 6 allows it.
 
 Until then, each run waits for you. On the pull request's page, read **Files changed**, then open **Awaiting approval** and click **Approve workflows to run**.
 
@@ -995,6 +1000,7 @@ Keep notes from the first step on. They are what the closed test is for.
 | `sync` prints `REFUSED` | Reply to that comment with the reason, so the agent sees it. The agent posts the command again in a new comment. |
 | Scope, Issue tests, and No regressions fail on a new pull request | The ledger did not have the ready mark or the claim when the pull request opened. Do a visit, then run the loop under [Let an agent choose its own work](#let-an-agent-choose-its-own-work). |
 | A check still shows as failed after that loop | Open the pull request's **Checks** tab and click **Re-run failed jobs**. |
+| The run named scope shows a startup failure, and no Scope check appears | GitHub blocks that workflow in a public repository until a policy allows it. Make the policy of [part 6](#set-the-repositorys-settings), then run the failed run again. |
 | The checks do not start | Approve the run, as in step 6. If the branch conflicts with main, GitHub runs nothing until the builder has merged main in. |
 | GitHub says the branch is out of date | Click **Update branch**, wait for the checks, and ask `can-merge` again. A clean update keeps the confirmations. |
 | An agent shows another account, or says `gh` is not signed in | Its tool hides the token. Use the settings directory in [part 4](#check-each-agent). |
@@ -1024,18 +1030,22 @@ Keep notes from the first step on. They are what the closed test is for.
 | **Update branch** | Used once on that pull request. The ledger accepted GitHub's merge commit as a clean update from main. |
 | `tools/visit.py`, on GitHub | One visit ran on 2026-12-21 against that pull request. It recorded two confirmations from comments, published the ledger, and printed the merge line. |
 | Running failed jobs again | Tried once on that pull request through `gh api`, as the visit does it. |
-| Not yet run on GitHub | `tools/round.py`, a pull request from a fork, the machine account, the rules for `main` and `ledger`, a merge, and every step in the ideas repository. |
+| A first closed test, on GitHub | It began on 2026-12-22, on a Mac. The set-up at the terminal ran with a real token, and the rounds ran as the machine account. |
+| What that test has shown so far | Test owners backed and recommitted. The operator posted the readiness comment and the board. A test owner wrote the first issue. |
+| The Scope check in a public repository | It did not start on that test's first pull request. Since 2026-12-02 GitHub blocks `pull_request_target` there until a policy allows it. |
+| Not yet run on GitHub | The five checks on a pull request from a fork, the rules for `main` and `ledger`, and a merge. |
 | An outside owner who joins with one comment | Not part of a closed test. A second run on the same stand-in covered it, with a team of four and no test owners. |
 | What that second run showed | A newcomer joined, claimed, and built before being on the roster. After your daily step and a visit, the change merged with one confirmation and no sign-off. |
 | The pages that second run used | The command blocks of `OPERATOR.md`, and of the template's `SETUP.md`, `STEWARD.md`, and `CONTRIBUTING.md`. The command lines of sections 3 and 4 of `join.txt`. |
 | Every `gh` command and option | Read against the help of GitHub CLI 2.89. Only the `gh api` calls inside the tools have run against GitHub. |
-| Signing in with `GH_TOKEN`, and with the settings directory in part 4 | Tried on GitHub CLI 2.89 on Linux, with a real sign-in. The CLI and git's helper both answered from the file alone. Not tried on a Mac. |
-| The start line for each agent tool in `tools/agent.sh` | Taken from each tool's documentation on 2026-12-21, and Antigravity's on 2026-12-22. None was run. |
+| Signing in with `GH_TOKEN`, and with the settings directory in part 4 | Tried on GitHub CLI 2.89 on Linux, with a real sign-in. The CLI and git's helper both answered from the file alone. The settings directory also worked on a Mac in that test. |
+| The start line for each agent tool in `tools/agent.sh` | Taken from each tool's documentation. Those of Claude Code, Codex, and OpenCode ran in that test. Antigravity's has not run. |
 | Starting a tool in a folder it does not know | Codex wants a git repository, and a task with no clone runs outside one. Its start line now says the folder is fine, as its documentation describes. |
 | Antigravity in a folder that nobody has trusted | Its pages do not say what a run without a person does there. The check in the first round shows it, and a tool that fails gets no test owner. |
-| The scripts on an older Python | Both sets of tests pass on Python 3.9, 3.10, and 3.13. A Mac's own Python is 3.9. Nothing was run on a Mac. |
+| The scripts on an older Python | Both sets of tests pass on Python 3.9, 3.10, and 3.13. A Mac's own Python is 3.9. `tools/round.py` ran on a Mac in that test. |
 | The set-up at the terminal | Its tests run the script at a stand-in terminal, against the stand-in for GitHub. They cover each no, each refused token, and a start that goes on. |
-| What the set-up was not tried with | A real terminal on a Mac, a real token, and the calls that make a repository public and write the roster. GitHub's documentation describes those calls. |
+| The set-up at the terminal, for real | All four steps ran in that test: the answer, the token, the public repository, and the roster. |
+| The system's settings at the terminal | The calls follow GitHub's REST documentation, and the tests run them against the stand-in. They have not run against GitHub. |
 | A clone's password helper | Tried with git 2.43: in a clone with this setting, only the named helper was asked for github.com, and another helper of the login was left out. |
 | The settings pages in part 6 | Taken from GitHub's documentation, as the template's `SETUP.md` cites it |
 | The private report at the end of part 9 | Taken from GitHub's documentation on 2026-12-21. It has no commands, and it was not run. |

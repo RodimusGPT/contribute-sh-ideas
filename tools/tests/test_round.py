@@ -526,7 +526,8 @@ if method == "GET":
         private = full in world.get("private", [])
         if owns(m[1]) or (not private and plain not in world.get("hidden", [])):
             may = {"pull": True, "push": owns(m[1]), "admin": owns(m[1])}
-            print(json.dumps({"full_name": full, "private": private, "default_branch": "main", "permissions": may}))
+            merging = {"allow_merge_commit": True, "allow_squash_merge": True, "allow_rebase_merge": True} | world.get("merging", {}).get(full, {})
+            print(json.dumps({"full_name": full, "private": private, "default_branch": "main", "permissions": may} | (merging if owns(m[1]) else {})))
             sys.exit(0)
     m = re.fullmatch(r"repos/([^/]+)/([^/?]+)/branches(?:/([^/?]+))?", plain)
     if m and on_disk(m[1], m[2]) and owns(m[1]):
@@ -534,7 +535,42 @@ if method == "GET":
             tip = {"sha": in_bare(m[1], m[2], "rev-parse", m[3]), "commit": {"tree": {"sha": in_bare(m[1], m[2], "rev-parse", m[3] + "^{tree}")}}}
             print(json.dumps({"name": m[3], "commit": tip}))
         else:
-            print(json.dumps([{"name": name} for name in in_bare(m[1], m[2], "for-each-ref", "--format=%(refname:short)", "refs/heads").split()]))
+            rules = world.get("rules", {}).get(m[1] + "/" + m[2], {})
+            names = in_bare(m[1], m[2], "for-each-ref", "--format=%(refname:short)", "refs/heads").split()
+            print(json.dumps([{"name": name, "protected": name in rules} for name in names]))
+        sys.exit(0)
+    m = re.fullmatch(
+        r"repos/([^/]+)/([^/?]+)/(branches/[^/?]+/protection|private-vulnerability-reporting|actions/permissions/[a-z-]+|actions/policies(?:\?has_parents=false|/\d+)?|commits/main/check-runs)", plain
+    )
+    if m and on_disk(m[1], m[2]) and owns(m[1]):
+        # What only an owner reads: the settings of a repository. Each starts as GitHub starts it in a new repository.
+        full, what = m[1] + "/" + m[2], m[3]
+        if what.startswith("branches/"):
+            rule = world.get("rules", {}).get(full, {}).get(what.split("/")[1])
+            if rule is None:
+                sys.stderr.write("gh: Branch not protected (HTTP 404)\n")
+                sys.exit(1)
+            print(json.dumps(rule))
+        elif what == "private-vulnerability-reporting":
+            print(json.dumps({"enabled": full in world.get("reports", [])}))
+        elif what == "actions/permissions/workflow":
+            print(json.dumps(world.get("workflow", {}).get(full, {"default_workflow_permissions": "read", "can_approve_pull_request_reviews": False})))
+        elif what == "actions/permissions/fork-pr-contributor-approval":
+            print(json.dumps(world.get("approval", {}).get(full, {"approval_policy": "first_time_contributors"})))
+        elif what.startswith("actions/policies"):
+            # The list names each policy, and only the policy's own page says what it allows.
+            policies = world.get("policies", {}).get(full, [])
+            if what.endswith("policies") or "?" in what:
+                short = [{key: policy[key] for key in ("id", "name", "enforcement")} for policy in policies]
+                print(json.dumps({"total_count": len(short), "policies": short}))
+            else:
+                found = [policy for policy in policies if str(policy["id"]) == what.rsplit("/", 1)[1]]
+                if not found:
+                    missing()
+                print(json.dumps(found[0]))
+        else:
+            runs = [] if world.get("no_runs") else [{"name": "Record", "app": {"id": 15368, "slug": "github-actions"}}, {"name": "Report", "app": {"id": 7, "slug": "another-app"}}]
+            print(json.dumps({"total_count": len(runs), "check_runs": runs}))
         sys.exit(0)
     m = re.fullmatch(r"users/([^/?]+)", plain)
     if m and m[1].lower() not in world.get("unseen", []):
@@ -562,6 +598,37 @@ elif m := re.fullmatch(r"repos/([^/]+)/([^/]+)", route):
         missing()
     if fields.get("private") == "false":
         world["private"] = [full for full in world.get("private", []) if full != m[1] + "/" + m[2]]
+    if given:
+        world.setdefault("merging", {}).setdefault(m[1] + "/" + m[2], {}).update({key: value for key, value in given.items() if key.startswith("allow_")})
+elif m := re.fullmatch(r"repos/([^/]+)/([^/]+)/(branches/[^/]+/protection|private-vulnerability-reporting|actions/permissions/[a-z-]+|actions/policies)", route):
+    full, what = m[1] + "/" + m[2], m[3]
+    checks = ((given or {}).get("required_status_checks") or {})
+    if not owns(m[1]):
+        missing()
+    if what in world.get("refuses", []) or ("checks" in checks and world.get("no_pinned_checks")) or full in world.get("private", []):
+        sys.stderr.write("gh: Validation Failed (HTTP 422)\n")
+        sys.exit(1)
+    if what.startswith("branches/"):
+        # GitHub answers with the rule in its own layout, which is not the layout it takes.
+        rule = {"enforce_admins": {"enabled": bool(given["enforce_admins"])}, "allow_force_pushes": {"enabled": bool(given.get("allow_force_pushes"))}}
+        if checks:
+            names = checks.get("contexts") or [check["context"] for check in checks["checks"]]
+            apps = {check["context"]: check.get("app_id") for check in checks.get("checks", [])}
+            rule["required_status_checks"] = {"strict": checks["strict"], "contexts": names, "checks": [{"context": name, "app_id": apps.get(name)} for name in names]}
+        if given["required_pull_request_reviews"] is not None:
+            rule["required_pull_request_reviews"] = dict(given["required_pull_request_reviews"])
+        world.setdefault("rules", {}).setdefault(full, {})[what.split("/")[1]] = rule
+        print(json.dumps(rule))
+    elif what == "private-vulnerability-reporting":
+        world.setdefault("reports", []).append(full)
+    elif what == "actions/policies":
+        made = world.setdefault("policies", {}).setdefault(full, [])
+        made.append(dict(given, id=40 + len(made)))
+        print(json.dumps(made[-1]))
+    elif what == "actions/permissions/workflow":
+        world.setdefault("workflow", {})[full] = given
+    else:
+        world.setdefault("approval", {})[full] = given
 elif m := re.fullmatch(r"repos/([^/]+)/([^/]+)/git/(trees|commits)", route):
     if not owns(m[1]):
         missing()
@@ -642,7 +709,7 @@ class Machine:
             "GIT_COMMITTER_NAME": "opal", "GIT_COMMITTER_EMAIL": "opal@example.invalid",
         }.items():  # fmt: skip
             monkeypatch.setenv(key, value)
-        for name in ("CLOSED_TEST_NAMES", "CLOSED_TEST_SHARED_LOGIN", "ROUND_RESTARTED", "STUB_SLEEP", rounds.DECLINED, *rounds.HIDES):
+        for name in ("CLOSED_TEST_NAMES", "CLOSED_TEST_SHARED_LOGIN", "ROUND_RESTARTED", "STUB_SLEEP", rounds.DECLINED, rounds.UNSETTLED, *rounds.HIDES):
             monkeypatch.delenv(name, raising=False)
 
         desk = tmp_path / "desk" / "ideas"  # where the operator writes the ideas repository
@@ -717,10 +784,11 @@ class Machine:
     def round(self, *args):
         return subprocess.run([sys.executable, str(self.ideas / "tools" / "round.py"), *args], capture_output=True, text=True, check=False)
 
-    def talk(self, answers, *args, limit=120):
+    def talk(self, answers, *args, limit=120, stop=None):
         """Run the round at a terminal, with a person at it.
 
         `answers` is a list of pairs: what the terminal shows, and what the person then types.
+        `stop` is a text that ends the run once the terminal shows it, for rounds that would go on for ever.
         Returns the exit code, everything the terminal showed, and the questions that never came.
         """
         pid, fd = pty.fork()
@@ -746,6 +814,9 @@ class Machine:
                 if not chunk:
                     break
                 shown += chunk
+                if stop and stop.encode() in shown:
+                    os.kill(pid, signal.SIGKILL)
+                    break
         finally:
             os.close(fd)
         code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
@@ -1494,7 +1565,7 @@ def test_a_private_system_is_asked_about_between_rounds_when_its_owner_is_at_the
     code, shown, _ = machine.talk([(asked, "n")], "--allow-other-sign-in", "--every", "0.001")
     assert code == 4 and "round.py: opal/widget stays private, so the agents cannot work in it." in shown and "The next round starts" not in shown
     assert machine.load()["writes"] == [] and machine.started() == []
-    code, shown, left = machine.talk([(asked, "y")], "--allow-other-sign-in")
+    code, shown, left = machine.talk([(asked, "y"), (SETTLE, "n")], "--allow-other-sign-in")  # the settings are asked about next
     assert code == 0 and left == [], shown
     assert "It has 2 branches: ledger, main." in shown and "opal/widget is public." in shown and "Forking opal/widget to ops-bot." in shown
     first, second = machine.load()["writes"][:2]
@@ -1503,6 +1574,186 @@ def test_a_private_system_is_asked_about_between_rounds_when_its_owner_is_at_the
     # In each test owner's clone, git takes its GitHub password from the GitHub CLI, and from no keychain of this login.
     helpers = machine.git("config", "--local", "--get-all", "credential.https://github.com.helper", cwd=machine.root / "work" / "claude-a" / "widget")
     assert helpers.stdout == "\n!gh auth git-credential\n"
+
+
+SETTLE = "Make them on opal/widget now? [y/N]"
+MERGING = "A pull request merges with a merge commit only. Squash and rebase merging are switched off."
+MAIN = "main takes a change through a pull request only. The five checks must pass first, on a branch that is up to date. Nobody bypasses this rule, and you do not either."
+LEDGER = "ledger refuses a force push and a deletion, from you as well, so a recorded line stays recorded."
+REPORTS = "Anyone can report a vulnerability to you in private."
+SCOPE = "The Scope check can start. GitHub blocks its kind of workflow in a public repository, until a policy allows it there."
+ALLOWS = {
+    "name": "Allow the Scope check", "enforcement": "active",
+    "conditions": {"workflow_path": {"include": [".github/workflows/scope.yml"], "exclude": []}},
+    "rules": [{"type": "restrict_action_events", "parameters": {"allowed_events": ["pull_request_target"]}}],
+}  # fmt: skip
+
+
+def with_a_system(machine, monkeypatch):
+    """The rounds run as the machine account, the owner's own sign-in is behind its token, and a public system is linked."""
+    machine.enrol()
+    machine.world |= {"kept": {"login": "opal", "id": 91, "type": "User"}, "tokens": {TOKEN: {"me": dict(BOT, type="User"), "scopes": "public_repo"}}}
+    machine.save()
+    monkeypatch.setenv("GH_TOKEN", TOKEN)
+    assert machine.round("--allow-other-sign-in").returncode == 0
+    machine.system(waits([an_issue(5, "free", "anyone")], []))
+    machine.load()
+    machine.world["writes"] = []
+    machine.save()
+    machine.started()
+
+
+def as_owner(machine):
+    return [(w["method"], w["route"].replace("repos/opal/widget", "")) for w in machine.load()["writes"] if w["as"] == "opal"]
+
+
+def test_the_owner_at_the_terminal_is_asked_once_for_the_settings_that_the_systems_rules_rest_on(machine, monkeypatch):
+    with_a_system(machine, monkeypatch)
+    done = machine.round("--allow-other-sign-in")  # away from a terminal nothing is asked, and nothing is set
+    assert done.returncode == 0 and "settings" not in done.stdout and as_owner(machine) == []
+    code, shown, left = machine.talk([(SETTLE, "y")], "--allow-other-sign-in")
+    assert code == 0 and left == [], shown
+    assert "The rules of opal/widget rest on settings that only you, its owner, can make. 5 are not in place yet:" in shown
+    for what in (MERGING, SCOPE, MAIN, LEDGER, REPORTS):
+        assert f"  - {what}\n" in shown and f"  Made: {what}\n" in shown, what
+    assert "The settings of opal/widget are in place." in shown and "Not made" not in shown
+    assert "token can only read" not in shown and "wait for your approval" not in shown  # what GitHub sets by itself in a new repository stays
+    assert as_owner(machine) == [
+        ("PATCH", ""), ("POST", "/actions/policies"), ("PUT", "/branches/main/protection"),
+        ("PUT", "/branches/ledger/protection"), ("PUT", "/private-vulnerability-reporting"),
+    ]  # fmt: skip
+    merging, policy, main, ledger, reports = (w for w in machine.world["writes"] if w["as"] == "opal")
+    assert merging["given"] == {"allow_merge_commit": True, "allow_squash_merge": False, "allow_rebase_merge": False}
+    assert policy["given"] == ALLOWS  # only the one workflow, and only the one event
+    # The five checks have to come from the app that runs the workflows, which is read from a check on main.
+    assert main["given"]["required_status_checks"] == {"strict": True, "checks": [{"context": name, "app_id": 15368} for name in rounds.CHECKS]}
+    assert main["given"]["enforce_admins"] is True and main["given"]["required_pull_request_reviews"] == {"required_approving_review_count": 0}
+    assert (main["given"]["restrictions"], main["given"]["allow_force_pushes"], main["given"]["allow_deletions"]) == (None, False, False)
+    assert ledger["given"] == {
+        "required_status_checks": None, "enforce_admins": True, "required_pull_request_reviews": None,
+        "restrictions": None, "allow_force_pushes": False, "allow_deletions": False,
+    }  # fmt: skip
+    assert "given" not in reports and machine.book()["settled"] == "opal/widget"
+    assert "Turns:\n  claude-b: take 5" in shown  # the round went on
+
+    # It is not asked again, and what is in place is not read again either.
+    machine.log.write_text("")
+    code, shown, _ = machine.talk([], "--allow-other-sign-in")
+    assert code == 0 and "rest on settings" not in shown and "protection" not in machine.log.read_text()
+
+
+def test_a_no_to_the_settings_is_kept_for_the_run_and_the_rounds_go_on(machine, monkeypatch):
+    with_a_system(machine, monkeypatch)
+    _, shown, left = machine.talk([(SETTLE, "n")], "--allow-other-sign-in", "--every", "0.001", stop="Round 4, as ops-bot")
+    assert left == [] and shown.count(SETTLE) == 1, shown
+    assert "Then they stay as they are. SETUP.md in that repository has each one, for making it by hand before the first merge." in shown
+    assert as_owner(machine) == [] and "settled" not in machine.book()
+    assert "Round 2, as ops-bot" in shown and "Round 3, as ops-bot" in shown  # the first round here is the second of this machine
+    # With nobody at the terminal the question runs out, and nothing is set.
+    asked = []
+    monkeypatch.setattr(rounds, "ask", lambda question, wait=None: asked.append((question, wait)))
+    assert rounds.settle("opal/widget", rounds.own_sign_in(), 120) is None and asked == [(SETTLE[: -len(" [y/N]")], 120)]
+    assert as_owner(machine) == []
+
+
+def test_a_question_that_nobody_answered_comes_again_an_hour_later_and_not_at_every_round(machine, monkeypatch):
+    assert rounds.settings_due("", 1000.0) and not rounds.settings_due("no", 10**10)
+    assert not rounds.settings_due("1000", 1000.0 + 3599) and rounds.settings_due("1000", 1000.0 + 3600)
+    assert rounds.settings_due("not a time", 0.0)
+    with_a_system(machine, monkeypatch)
+    monkeypatch.setenv(rounds.UNSETTLED, str(int(time.time()) - 60))  # a round of this run asked a minute ago, and nobody answered
+    code, shown, _ = machine.talk([], "--allow-other-sign-in")
+    assert code == 0 and "rest on settings" not in shown and "Forking opal/widget to ops-bot." in shown, shown
+    monkeypatch.setenv(rounds.UNSETTLED, str(int(time.time()) - 2 * 3600))
+    code, shown, left = machine.talk([(SETTLE, "n")], "--allow-other-sign-in")
+    assert code == 0 and left == [] and "Then they stay as they are." in shown, shown
+
+
+def test_a_setting_that_github_refuses_is_named_with_the_step_that_makes_it_by_hand(machine, monkeypatch):
+    with_a_system(machine, monkeypatch)
+    machine.world |= {
+        "refuses": ["private-vulnerability-reporting"], "no_pinned_checks": True, "no_runs": True,
+        "workflow": {"opal/widget": {"default_workflow_permissions": "write", "can_approve_pull_request_reviews": True}},
+        "approval": {"opal/widget": {"approval_policy": "first_time_contributors_new_to_github"}},
+    }  # fmt: skip
+    machine.save()
+    code, shown, left = machine.talk([(SETTLE, "y")], "--allow-other-sign-in")
+    assert code == 0 and left == [], shown
+    assert "7 are not in place yet:" in shown
+    assert "  Made: A workflow's own token can only read, and no workflow can approve a pull request.\n" in shown
+    assert "  Made: The workflows of someone's first pull request here wait for your approval.\n" in shown
+    assert f"  Made: {MAIN}\n" in shown  # GitHub refused the first form of the rule, and took the second
+    assert f"  Not made: {REPORTS}\n" in shown and "    By hand: SETUP.md in that repository, step 10.\n" in shown
+    assert "GitHub refused 1 setting. Make it by hand before the first merge." in shown and "are in place" not in shown
+    world = machine.load()
+    assert world["workflow"]["opal/widget"] == {"default_workflow_permissions": "read", "can_approve_pull_request_reviews": False}
+    assert world["approval"]["opal/widget"] == {"approval_policy": "first_time_contributors"}
+    checks = world["rules"]["opal/widget"]["main"]["required_status_checks"]
+    assert checks["strict"] is True and checks["contexts"] == list(rounds.CHECKS) and checks["checks"][0] == {"context": "Scope", "app_id": None}
+    assert "settled" not in machine.book() and "Forking opal/widget to ops-bot." in shown
+
+    # A new start asks for what is still missing, and for nothing else.
+    world["refuses"] = []
+    machine.world = world
+    machine.save()
+    code, shown, left = machine.talk([("Make it on opal/widget now? [y/N]", "y")], "--allow-other-sign-in")
+    assert code == 0 and left == [] and "One is not in place yet:" in shown and f"  Made: {REPORTS}\n" in shown, shown
+    assert MAIN not in shown and machine.book()["settled"] == "opal/widget"
+
+
+def test_settings_that_cannot_be_read_do_not_stop_the_round(machine, monkeypatch):
+    with_a_system(machine, monkeypatch)
+    machine.world["get"]["repos/opal/widget/branches"] = ["main", "ledger"]  # a layout that the script does not know
+    machine.save()
+    code, shown, _ = machine.talk([], "--allow-other-sign-in")
+    assert code == 0 and "The settings of opal/widget could not be read, so the next round looks again:" in shown, shown
+    assert "Forking opal/widget to ops-bot." in shown and as_owner(machine) == [] and "settled" not in machine.book()
+
+
+def test_the_settings_are_read_as_the_owner_and_only_where_the_owner_can_make_them(machine, monkeypatch):
+    with_a_system(machine, monkeypatch)
+    mine = rounds.own_sign_in()
+    assert [setting.what for setting in rounds.unsettled("opal/widget", mine)] == [MERGING, SCOPE, MAIN, LEDGER, REPORTS]
+    assert [setting.step for setting in rounds.unsettled("opal/widget", mine)] == ["step 5", "step 6", "steps 7 and 12", "step 8", "step 10"]
+    assert rounds.unsettled("opal/widget", dict(os.environ)) is None  # the machine account administers nothing there
+    assert rounds.unsettled("opal/no-such", mine) is None
+    machine.world["private"] = ["opal/widget"]  # GitHub protects a free account's branches only in a public repository
+    machine.save()
+    assert rounds.unsettled("opal/widget", mine) is None and rounds.settle("opal/widget", mine) is None
+    # A rule that leaves the owner out, or that lacks one of the five checks, does not count as made.
+    whole = {"required_pull_request_reviews": {"required_approving_review_count": 0}, "enforce_admins": {"enabled": True}}
+    machine.world |= {"private": [], "reports": ["opal/widget"], "merging": {"opal/widget": {"allow_squash_merge": False, "allow_rebase_merge": False}}}
+    machine.world["policies"] = {"opal/widget": [dict(ALLOWS, id=7)]}
+    machine.world["rules"] = {"opal/widget": {
+        "ledger": {"enforce_admins": {"enabled": False}},
+        "main": whole | {"required_status_checks": {"strict": True, "contexts": list(rounds.CHECKS[:4]), "checks": []}},
+    }}  # fmt: skip
+    machine.save()
+    assert [setting.what for setting in rounds.unsettled("opal/widget", mine)] == [MAIN, LEDGER]
+    machine.world["rules"]["opal/widget"] = {
+        "ledger": {"enforce_admins": {"enabled": True}},
+        "main": whole | {"required_status_checks": {"strict": True, "contexts": [], "checks": [{"context": name, "app_id": 15368} for name in rounds.CHECKS]}},
+    }
+    machine.save()
+    assert rounds.unsettled("opal/widget", mine) == [] and rounds.settle("opal/widget", mine) is True  # nothing is asked when nothing is missing
+
+    # A policy lets the Scope check start only while it is active, and names both that workflow and that event.
+    for change in ({"enforcement": "disabled"}, {"conditions": {"workflow_path": {"include": [".github/workflows/checks.yml"], "exclude": []}}},
+                   {"rules": [{"type": "restrict_action_events", "parameters": {"allowed_events": ["pull_request"]}}]}):  # fmt: skip
+        machine.world["policies"] = {"opal/widget": [dict(ALLOWS, id=7) | change]}
+        machine.save()
+        assert [setting.what for setting in rounds.unsettled("opal/widget", mine)] == [SCOPE], change
+    machine.world["policies"] = {"opal/widget": [{key: value for key, value in dict(ALLOWS, id=7).items() if key != "conditions"}]}  # every workflow
+    machine.save()
+    assert rounds.unsettled("opal/widget", mine) == []
+    # When GitHub refuses the policy, the owner reads where to make it by hand, because an older SETUP.md does not have it.
+    machine.world |= {"policies": {}, "refuses": ["actions/policies"]}
+    machine.save()
+    monkeypatch.setattr(rounds, "ask", lambda question, wait=None: True)
+    said = []
+    monkeypatch.setattr(rounds, "say", lambda text="": said.append(text))
+    assert rounds.settle("opal/widget", mine) is False
+    assert "    By hand: in that repository's Settings, under Actions and then Policies, add an active policy that allows pull_request_target for .github/workflows/scope.yml." in said
 
 
 def test_a_question_between_rounds_does_not_wait_for_ever(machine, monkeypatch):

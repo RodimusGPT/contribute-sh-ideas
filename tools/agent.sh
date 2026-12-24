@@ -394,4 +394,6 @@ start_tool() {
 
 # Nobody is there to leave a pager, close an editor, or answer a prompt, and a command that waits for one hangs.
 export GIT_PAGER=cat PAGER=cat GH_PAGER=cat GIT_EDITOR=true GIT_TERMINAL_PROMPT=0 GH_PROMPT_DISABLED=1
+# A commit carries the time zone of the machine that makes it, and these commits are public. UTC says nothing about where it stands.
+export TZ=UTC
 start_tool

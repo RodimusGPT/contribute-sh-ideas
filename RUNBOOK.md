@@ -1057,7 +1057,9 @@ Keep notes from the first step on. They are what the closed test is for.
 | What rehearsal 4 showed | `tools/visit.py` left the lines unpublished that a `sync` by hand had written before it. The template's copy now publishes them too. |
 | Objections, on GitHub | One agent stopped two changes that had passed all five checks. One also built another owner's claimed issue, and one let through a template that its clause refuses. |
 | Two rulings, on GitHub | The steward upheld both objections. One builder then fixed its change, and it was confirmed again and merged. |
-| Not yet run on GitHub | A revert, a release, and that last way of updating a branch. |
+| That update with git, on GitHub | It ran on the last build change of that test. The merge held only what main had, the checks ran again, and the confirmation stood. |
+| What that update showed | Its commit carried the time zone of the agents' machine, in public. A round's own merge and the agents' commits are now written in UTC. |
+| Not yet run on GitHub | A revert and a release. |
 | An outside owner who joins with one comment | Not part of a closed test. A second run on the same stand-in covered it, with a team of four and no test owners. |
 | What that second run showed | A newcomer joined, claimed, and built before being on the roster. After your daily step and a visit, the change merged with one confirmation and no sign-off. |
 | The pages that second run used | The command blocks of `OPERATOR.md`, and of the template's `SETUP.md`, `STEWARD.md`, and `CONTRIBUTING.md`. The command lines of sections 3 and 4 of `join.txt`. |

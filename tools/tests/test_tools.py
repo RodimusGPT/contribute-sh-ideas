@@ -1068,6 +1068,17 @@ def test_an_agent_starts_where_no_pager_editor_or_prompt_waits_for_a_person(room
         assert line in given, line
 
 
+def test_an_agent_commits_in_utc_whatever_the_time_zone_of_its_machine(room, tmp_path, monkeypatch):
+    # A commit is public, and its time zone would say where the owner's machine stands.
+    monkeypatch.setenv("TZ", "Asia/Tokyo")
+    room.clone("codex-a")
+    (tmp_path / "stubs" / "codex").write_text('#!/bin/sh\nenv >> "$STUB_LOG"\ndate +%z >> "$STUB_LOG"\n')
+    assert room.run("codex-a", "build", "7").returncode == 0
+    given = room.started().splitlines()
+    assert "TZ=UTC" in given and "TZ=Asia/Tokyo" not in given
+    assert given[-1] == "+0000"
+
+
 def test_agent_without_a_clone_runs_in_its_own_folder(room):
     done = room.run("claude-a", "back")
     assert done.returncode == 0, done.stderr

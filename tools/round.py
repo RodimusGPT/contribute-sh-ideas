@@ -925,6 +925,7 @@ def merge_main(reading: pathlib.Path, system: str, machine: str, account: int, p
 
     The merge is exactly what git makes of the two when they do not conflict, and that keeps the confirmations. GitHub's own
     "Update branch" would write the account's email address into the commit, unless its settings hide it. No file is checked out.
+    The commit's time is written in UTC: a time zone would say where this machine stands.
     """
     number, head, fork = pull["number"], pull["head"], f"{machine}/{system.split('/')[1]}"
     try:
@@ -940,7 +941,7 @@ def merge_main(reading: pathlib.Path, system: str, machine: str, account: int, p
     if tree.returncode != 0:
         raise GitHubError(f"git cannot merge main into it by itself: {(tree.stderr or tree.stdout).strip()[:200]}")
     me = {f"GIT_{role}_{what}": value for role in ("AUTHOR", "COMMITTER") for what, value in (("NAME", machine), ("EMAIL", f"{account}+{machine}@users.noreply.github.com"))}
-    made = git("commit-tree", tree.stdout.split()[0], "-p", head, "-p", "origin/main", "-m", f"Merge main into {branch}", cwd=reading, env=os.environ | me).stdout.strip()
+    made = git("commit-tree", tree.stdout.split()[0], "-p", head, "-p", "origin/main", "-m", f"Merge main into {branch}", cwd=reading, env=os.environ | me | {"TZ": "UTC"}).stdout.strip()
     key = "credential.https://github.com.helper"
     done = git("-c", f"{key}=", "-c", f"{key}={HELPER}", "push", "--quiet", f"https://github.com/{fork}.git", f"{made}:refs/heads/{branch}", cwd=reading, ok=(0, 1, 128))
     if done.returncode != 0:

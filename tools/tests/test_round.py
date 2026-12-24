@@ -1164,7 +1164,8 @@ def left_behind(machine, number=8, ref="issue-7", clash=False):
     return head, main, work
 
 
-def test_a_branch_that_is_only_behind_main_is_brought_up_to_date_on_the_fork(machine):
+def test_a_branch_that_is_only_behind_main_is_brought_up_to_date_on_the_fork(machine, monkeypatch):
+    monkeypatch.setenv("TZ", "Asia/Tokyo")  # wherever the machine stands
     head, main, work = left_behind(machine)
     machine.waits(waits(BUSY, [a_pull(8, "behind", "steward", head=head), a_pull(9, "behind", "steward", account="mika"), a_pull(10, "can-merge", "steward")]))
     planned = machine.round("--plan")
@@ -1183,6 +1184,9 @@ def test_a_branch_that_is_only_behind_main_is_brought_up_to_date_on_the_fork(mac
     show = machine.git("log", "-1", "--format=%P|%an <%ae>|%cn <%ce>|%s", "origin/issue-7", cwd=work).stdout.strip()
     ours = "ops-bot <900+ops-bot@users.noreply.github.com>"  # the address that GitHub gives an account to hide its own
     assert show == f"{head} {main}|{ours}|{ours}|Merge main into issue-7"
+    times = machine.git("log", "-1", "--date=raw", "--format=%ad|%cd", "origin/issue-7", cwd=work).stdout.strip().split("|")
+    assert [time.split()[1] for time in times] == ["+0000", "+0000"]  # the public commit does not say where this machine stands
+    assert machine.git("log", "-1", "--date=raw", "--format=%ad", head, cwd=work).stdout.split()[1] == "+0900"  # and this test would see it
     assert machine.git("show", "origin/issue-7:change.txt", cwd=work).stdout == "what the change says\n"
     assert machine.git("show", "origin/issue-7:other.txt", cwd=work).stdout == "what main says\n"
 

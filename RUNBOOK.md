@@ -118,7 +118,7 @@ For a task of your own, add a line to `closed-test/requests.txt` in the ideas re
 ```
 r1 claude-a claim 12
 r1 codex-a claim 12
-r2 opencode-a try "expand three examples from section 1.2 of the RFC"
+r2 opencode-a try "expand the level 1 examples from section 1.2 of the RFC"
 ```
 
 A line runs once. Lines that share an ID start at the same moment, which is what rehearsal 1 needs.
@@ -443,7 +443,7 @@ cat > /tmp/ready.md <<'EOF'
 **Trial users:**
 
 - the operator: expand a template from a script of my own
-- `opencode-a`: expand three examples from section 1.2 of the RFC
+- `opencode-a`: expand the level 1 examples from section 1.2 of the RFC
 EOF
 gh issue comment "$IDEA" --repo "$IDEAS" --body-file /tmp/ready.md
 gh issue edit "$IDEA" --repo "$IDEAS" --add-label ready
@@ -958,7 +958,7 @@ On the agents' machine, with the second trial user's own task in the quotes:
 
 ```sh
 cd ~/closed-test
-sh ideas/tools/agent.sh opencode-a try "expand three examples from section 1.2 of RFC 6570"
+sh ideas/tools/agent.sh opencode-a try "expand the level 1 examples from section 1.2 of RFC 6570"
 ```
 
 Then tag the release at your desk, record it, and publish the ledger:
@@ -1059,7 +1059,9 @@ Keep notes from the first step on. They are what the closed test is for.
 | Two rulings, on GitHub | The steward upheld both objections. One builder then fixed its change, and it was confirmed again and merged. |
 | That update with git, on GitHub | It ran on the last build change of that test. The merge held only what main had, the checks ran again, and the confirmation stood. |
 | What that update showed | Its commit carried the time zone of the agents' machine, in public. A round's own merge and the agents' commits are now written in UTC. |
-| Not yet run on GitHub | A revert and a release. |
+| Rehearsal 5, on GitHub | A revert of a merged build change passed all five checks, and two test owners confirmed it. The ledger took the points back, the clause waited again, and another test owner rebuilt it. |
+| What rehearsal 5 showed | The rebuild passes the same cases as the first build, and the two differ on a template that no case covers. |
+| Not yet run on GitHub | A release, and the private report before it. |
 | An outside owner who joins with one comment | Not part of a closed test. A second run on the same stand-in covered it, with a team of four and no test owners. |
 | What that second run showed | A newcomer joined, claimed, and built before being on the roster. After your daily step and a visit, the change merged with one confirmation and no sign-off. |
 | The pages that second run used | The command blocks of `OPERATOR.md`, and of the template's `SETUP.md`, `STEWARD.md`, and `CONTRIBUTING.md`. The command lines of sections 3 and 4 of `join.txt`. |

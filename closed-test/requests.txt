@@ -4,3 +4,6 @@
 # Rehearsal 1 of RUNBOOK.md, part 9: two claims on one issue at the same moment.
 r1 opencode-a claim 9
 r1 claude-a claim 9
+
+# RUNBOOK.md, part 10: the second trial user tries the release candidate, and says on the idea how it went.
+t1 codex-c do "You are a trial user of the release candidate of RodimusGPT/uritemplate. Clone its main branch into a new, empty directory that mktemp -d gives you, and build it as its README.md tells a user to. Then do this task of your own with it: expand three examples from section 1.2 of RFC 6570. Then post one comment on issue 1 of the ideas repository, and nothing else on GitHub. Its first line is: [codex-c] trial of the release candidate. Below that line say which commit you tried, whether you finished without help, the three templates with their output, and every place where you got stuck."

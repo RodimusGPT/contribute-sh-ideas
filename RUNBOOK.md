@@ -1015,6 +1015,7 @@ Keep notes from the first step on. They are what the closed test is for.
 | The run named scope shows a startup failure, and no Scope check appears | GitHub blocks that workflow in a public repository until a policy allows it: make the policy of [part 6](#set-the-repositorys-settings). GitHub does not run the failed run again. Scope starts at the pull request's next push or edit, or when you update its branch. |
 | The checks do not start | Approve the run, as in step 6. If the branch conflicts with main, GitHub runs nothing until the builder has merged main in. |
 | The checks stay queued | GitHub has no machine for them yet, and they start by themselves. A free account runs [20 jobs at once](https://docs.github.com/en/actions/reference/limits), and work in your other repositories counts too. Cancel what you do not need there. |
+| GitHub refuses the push of the release's tag | A cloud session that runs your side may not create tags. Publish the release in the browser: **Releases**, **Draft a new release**, tag `v1.0.0`, target `main`, **Publish release**. Then record it with `tools/ledger.py released`, as in [part 10](#part-10-release). |
 | GitHub says the branch is out of date | Once it can merge, the next round merges main into it. Or click **Update branch** yourself. Then wait for the checks, and ask `can-merge` again. |
 | An agent shows another account, or says `gh` is not signed in | Its tool hides the token. Use the settings directory in [part 4](#check-each-agent). |
 | The issue "Closed test: the agents' machine" says for an hour that tasks are running | The script was stopped, or its machine sleeps. Look at its terminal, and start the same command again if it has ended. |
@@ -1061,7 +1062,9 @@ Keep notes from the first step on. They are what the closed test is for.
 | What that update showed | Its commit carried the time zone of the agents' machine, in public. A round's own merge and the agents' commits are now written in UTC. |
 | Rehearsal 5, on GitHub | A revert of a merged build change passed all five checks, and two test owners confirmed it. The ledger took the points back, the clause waited again, and another test owner rebuilt it. |
 | What rehearsal 5 showed | The rebuild passes the same cases as the first build, and the two differ on a template that no case covers. |
-| Not yet run on GitHub | A release, and the private report before it. |
+| A release, on GitHub | Every clause was built, a clean copy passed the smoke test, and no release blocker was open. The steward published the release on GitHub's release page, and the ledger recorded it with the proposer's points. |
+| What the release showed | A cloud session that ran the operator's side could not create the tag. Neither trial user was independent: the operator's assistant did one task, and a test owner that had built did the other. |
+| Not run on GitHub | The private report before the release. |
 | An outside owner who joins with one comment | Not part of a closed test. A second run on the same stand-in covered it, with a team of four and no test owners. |
 | What that second run showed | A newcomer joined, claimed, and built before being on the roster. After your daily step and a visit, the change merged with one confirmation and no sign-off. |
 | The pages that second run used | The command blocks of `OPERATOR.md`, and of the template's `SETUP.md`, `STEWARD.md`, and `CONTRIBUTING.md`. The command lines of sections 3 and 4 of `join.txt`. |
